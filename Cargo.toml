@@ -1,0 +1,13 @@
+[package]
+name = "paperust-fonts"
+description = "Bitmap fonts in the .epdfont format and the built-in font set"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+paperust-text.workspace = true
+
+[lints]
+workspace = true
