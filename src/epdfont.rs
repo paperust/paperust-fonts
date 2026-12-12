@@ -8,7 +8,9 @@
 //! | Glyphs | 14 each | u8 width, u8 height, u8 advanceX, u8 pad, i16 left, i16 top, u16 data length, u32 data offset |
 //! | Bitmap | bitmap size | glyph bitmaps, tightly packed, rows not byte-aligned |
 
-use paperust_text::{Codepoints, is_combining_mark};
+use std::sync::Arc;
+
+use paperust_text::{Codepoints, Scripts, arabic, is_combining_mark, thai};
 
 const MAGIC: u32 = 0x4644_5045;
 const VERSION: u16 = 1;
@@ -51,12 +53,22 @@ pub struct Glyph {
     pub data_offset: u32,
 }
 
+/// The bytes of a font: built into the firmware, or read from a file and shared by the
+/// copies of the font.
+#[derive(Debug, Clone)]
+enum Bytes<'a> {
+    Borrowed(&'a [u8]),
+    Shared(Arc<Vec<u8>>),
+}
+
 /// A font backed by `.epdfont` bytes.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct EpdFont<'a> {
-    intervals: &'a [u8],
-    glyphs: &'a [u8],
-    bitmap: &'a [u8],
+    bytes: Bytes<'a>,
+    /// Where the tables lie in the bytes, checked by [`EpdFont::parse`].
+    intervals_at: (usize, usize),
+    glyphs_at: (usize, usize),
+    bitmap_at: (usize, usize),
     advance_y: u8,
     ascender: i16,
     descender: i16,
@@ -71,9 +83,24 @@ fn u32_at(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes([bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]])
 }
 
+impl EpdFont<'static> {
+    /// Parses a font read from a file; the font keeps the bytes, without copying them.
+    pub fn from_shared(bytes: Arc<Vec<u8>>) -> Result<Self, FontError> {
+        Self::parse_bytes(Bytes::Shared(bytes))
+    }
+}
+
 impl<'a> EpdFont<'a> {
     /// Parses and validates a font. After validation every lookup stays inside the tables.
     pub fn parse(bytes: &'a [u8]) -> Result<Self, FontError> {
+        Self::parse_bytes(Bytes::Borrowed(bytes))
+    }
+
+    fn parse_bytes(source: Bytes<'a>) -> Result<Self, FontError> {
+        let bytes: &[u8] = match &source {
+            Bytes::Borrowed(bytes) => bytes,
+            Bytes::Shared(bytes) => bytes,
+        };
         if bytes.len() < HEADER_SIZE + METRICS_SIZE {
             return Err(FontError::TooShort);
         }
@@ -103,17 +130,39 @@ impl<'a> EpdFont<'a> {
             return Err(FontError::Corrupt);
         }
 
+        let (advance_y, ascender, descender) = (metrics[0], u16_at(metrics, 2) as i16, u16_at(metrics, 4) as i16);
         let font = Self {
-            intervals: &bytes[HEADER_SIZE + METRICS_SIZE..intervals_end],
-            glyphs: &bytes[intervals_end..glyphs_end],
-            bitmap: &bytes[glyphs_end..bitmap_end],
-            advance_y: metrics[0],
-            ascender: u16_at(metrics, 2) as i16,
-            descender: u16_at(metrics, 4) as i16,
+            bytes: source,
+            intervals_at: (HEADER_SIZE + METRICS_SIZE, intervals_end),
+            glyphs_at: (intervals_end, glyphs_end),
+            bitmap_at: (glyphs_end, bitmap_end),
+            advance_y,
+            ascender,
+            descender,
             two_bit,
         };
         font.validate(glyph_count)?;
         Ok(font)
+    }
+
+    fn table(&self, (start, end): (usize, usize)) -> &[u8] {
+        let bytes: &[u8] = match &self.bytes {
+            Bytes::Borrowed(bytes) => bytes,
+            Bytes::Shared(bytes) => bytes,
+        };
+        bytes.get(start..end).unwrap_or_default()
+    }
+
+    fn intervals(&self) -> &[u8] {
+        self.table(self.intervals_at)
+    }
+
+    fn glyphs(&self) -> &[u8] {
+        self.table(self.glyphs_at)
+    }
+
+    fn bitmap_table(&self) -> &[u8] {
+        self.table(self.bitmap_at)
     }
 
     fn validate(&self, glyph_count: usize) -> Result<(), FontError> {
@@ -131,7 +180,7 @@ impl<'a> EpdFont<'a> {
             let glyph = self.glyph_at(index);
             let bits = usize::from(glyph.width) * usize::from(glyph.height) * if self.two_bit { 2 } else { 1 };
             let end = glyph.data_offset as usize + bits.div_ceil(8).max(usize::from(glyph.data_length));
-            if end > self.bitmap.len() {
+            if end > self.bitmap_table().len() {
                 return Err(FontError::Corrupt);
             }
         }
@@ -139,16 +188,16 @@ impl<'a> EpdFont<'a> {
     }
 
     fn interval_count(&self) -> usize {
-        self.intervals.len() / INTERVAL_SIZE
+        self.intervals().len() / INTERVAL_SIZE
     }
 
     fn interval(&self, index: usize) -> (u32, u32, u32) {
-        let base = index * INTERVAL_SIZE;
-        (u32_at(self.intervals, base), u32_at(self.intervals, base + 4), u32_at(self.intervals, base + 8))
+        let (intervals, base) = (self.intervals(), index * INTERVAL_SIZE);
+        (u32_at(intervals, base), u32_at(intervals, base + 4), u32_at(intervals, base + 8))
     }
 
     fn glyph_at(&self, index: usize) -> Glyph {
-        let entry = &self.glyphs[index * GLYPH_SIZE..(index + 1) * GLYPH_SIZE];
+        let entry = &self.glyphs()[index * GLYPH_SIZE..(index + 1) * GLYPH_SIZE];
         Glyph {
             width: entry[0],
             height: entry[1],
@@ -179,7 +228,7 @@ impl<'a> EpdFont<'a> {
     }
 
     pub fn glyph_count(&self) -> usize {
-        self.glyphs.len() / GLYPH_SIZE
+        self.glyphs().len() / GLYPH_SIZE
     }
 
     /// Looks a code point up by binary search over the intervals.
@@ -200,8 +249,8 @@ impl<'a> EpdFont<'a> {
     }
 
     /// Bitmap of a glyph: `width * height` pixels, row by row, most significant bits first.
-    pub fn bitmap(&self, glyph: &Glyph) -> &'a [u8] {
-        &self.bitmap[glyph.data_offset as usize..]
+    pub fn bitmap(&self, glyph: &Glyph) -> &[u8] {
+        self.bitmap_table().get(glyph.data_offset as usize..).unwrap_or_default()
     }
 
     /// Bounding box of a text drawn at the origin, as `(min_x, min_y, max_x, max_y)`. Code
@@ -229,10 +278,34 @@ impl<'a> EpdFont<'a> {
         (min_x, min_y, max_x, max_y)
     }
 
-    /// Width of the bounding box of a text. This is the width the layout uses.
+    /// Width of the bounding box of a text, as `EpdFont::getTextDimensions` of C++ measures.
     pub fn text_width(&self, text: &[u8]) -> i32 {
         let (min_x, _, max_x, _) = self.text_bounds(text);
         max_x - min_x
+    }
+
+    /// Advance of a glyph, of `?` for one the font lacks, 0 when it lacks `?` too.
+    fn advance_or_question(&self, cp: u32) -> i32 {
+        self.glyph(cp).or_else(|| self.glyph(u32::from(b'?'))).map_or(0, |glyph| i32::from(glyph.advance_x))
+    }
+
+    /// Width of a text as the renderer of C++ measures it (`GfxRenderer::getTextWidth`), the
+    /// width the layout and the screens use: Arabic text shaped and Thai text in clusters, by
+    /// the sum of the advances; any other text by its bounding box.
+    pub fn render_width(&self, text: &[u8]) -> i32 {
+        let scripts = Scripts::detect(text);
+        if scripts.arabic {
+            arabic::shape_text(text).into_iter().map(|cp| self.advance_or_question(cp)).sum()
+        } else if scripts.thai {
+            thai::build_clusters(text)
+                .iter()
+                .flatten()
+                .filter(|glyph| !glyph.zero_advance)
+                .map(|glyph| self.advance_or_question(glyph.codepoint))
+                .sum()
+        } else {
+            self.text_width(text)
+        }
     }
 }
 

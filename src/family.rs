@@ -10,7 +10,7 @@ pub enum Style {
     BoldItalic,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct FontFamily<'a> {
     pub regular: EpdFont<'a>,
     pub bold: Option<EpdFont<'a>>,
