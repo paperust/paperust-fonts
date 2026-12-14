@@ -1,9 +1,13 @@
 [package]
 name = "paperust-fonts"
-description = "Bitmap fonts in the .epdfont format and the built-in font set"
+description = "Bitmap fonts in the .epdfont format, read in place, and the built-in fonts of the Paperust e-reader"
+keywords = ["font", "bitmap-font", "e-ink", "epdfont"]
+categories = ["text-processing", "embedded"]
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
 rust-version.workspace = true
 
 [dependencies]

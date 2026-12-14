@@ -1,4 +1,4 @@
-//! Fonts built into the firmware, exported from the C++ firmware by `just oracle gfx`.
+//! Fonts built into the firmware, exported from the C++ firmware by `just oracle fonts`.
 //!
 //! Reader text: Roboto with 2 bits per pixel in four sizes. UI: Ubuntu, 1 bit per pixel.
 //! Small UI text: Noto Sans.
@@ -17,7 +17,7 @@ pub const SMALL: i32 = 347_147_518;
 
 macro_rules! font_bytes {
     ($name:literal) => {
-        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/", $name, ".epdfont")).as_slice()
+        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/", $name, ".epdfont")).as_slice()
     };
 }
 
