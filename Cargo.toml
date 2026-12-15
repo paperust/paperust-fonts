@@ -10,7 +10,7 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 # The test data, the goldens, the C++ oracles and the build tooling stay in the repository.
-include = ["/src", "/assets", "/Cargo.toml", "/README.md", "/LICENSE-*", "/NOTICE"]
+include = ["/src", "/Cargo.toml", "/README.md", "/LICENSE-*", "/NOTICE"]
 
 # The libraries of the other Paperust repositories. A tag or rev is pinned when they are
 # published; until then `[patch]` in the shared `../.cargo/config.toml` builds the sibling
