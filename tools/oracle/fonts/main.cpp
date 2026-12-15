@@ -2,8 +2,8 @@
 //
 //   fonts_oracle DIR   write every built-in font as <name>.epdfont
 //
-// The export part of tools/oracle/gfx/main.cpp of the firmware repository, which keeps the text
-// rendering scenarios.
+// The export part of tools/oracle/gfx/main.cpp of paperust-gfx, which keeps the text rendering
+// scenarios.
 #include <GfxRenderer.h>
 #include <builtinFonts/reader_2b.h>
 #include <builtinFonts/reader_bold_2b.h>
