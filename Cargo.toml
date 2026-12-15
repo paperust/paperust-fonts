@@ -1,6 +1,6 @@
 [package]
 name = "paperust-fonts"
-description = "Bitmap fonts in the .epdfont format, read in place, and the built-in fonts of the Paperust e-reader"
+description = "Bitmap fonts in the .epdfont format, read in place, and font families"
 keywords = ["font", "bitmap-font", "e-ink", "epdfont"]
 categories = ["text-processing", "embedded"]
 readme = "README.md"
@@ -9,7 +9,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-# The test data, the goldens, the C++ oracles and the build tooling stay in the repository.
+# The build tooling stays in the repository.
 include = ["/src", "/Cargo.toml", "/README.md", "/LICENSE-*", "/NOTICE"]
 
 # The libraries of the other Paperust repositories. A tag or rev is pinned when they are
