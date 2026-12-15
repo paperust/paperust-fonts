@@ -1,16 +1,18 @@
 # paperust-fonts
 
-The `.epdfont` font format, font families and the built-in fonts.
+The `.epdfont` font format and font families.
 
 The font layer of [Paperust](https://github.com/paperust/paperust), an independent firmware for
 Xteink e-paper readers. It reads bitmap fonts in the `.epdfont` format in place, without copying:
-the built-in fonts stay in flash as `&'static` data, and fonts loaded from the SD card share one
-buffer. [paperust-layout](https://github.com/paperust/paperust-layout) and
+fonts built into a binary stay in flash as `&'static` data, and fonts loaded from the SD card
+share one buffer. [paperust-layout](https://github.com/paperust/paperust-layout) and
 [paperust-formats](https://github.com/paperust/paperust-formats) measure words with it,
 [paperust-gfx](https://github.com/paperust/paperust/tree/main/crates/paperust-gfx) draws glyphs from it,
 [paperust-ui](https://github.com/paperust/paperust/tree/main/crates/paperust-ui) and
 [paperust-app](https://github.com/paperust/paperust/tree/main/crates/paperust-app) choose fonts and styles and load the
-families from the card, and the firmware and the simulator use the built-in families.
+families from the card, and
+[paperust-builtin-fonts](https://github.com/paperust/paperust/tree/main/crates/paperust-builtin-fonts)
+holds the faces built into the firmware.
 
 ## Features
 
@@ -27,11 +29,6 @@ families from the card, and the firmware and the simulator use the built-in fami
   other text by its bounding box.
 - `FontFamily`: a regular face with optional bold, italic and bold-italic faces. A missing face
   falls back: bold-italic to bold, then italic; any other face to regular.
-- `builtin`: the 15 faces in `assets/`, parsed once into six families by `builtin::families()`,
-  with the font identifiers that page caches and themes use (`READER_XSMALL`, `READER_SMALL`,
-  `READER_MEDIUM`, `READER_LARGE`, `UI`, `SMALL`). Reader text is Roboto with 2 bits per pixel in
-  four sizes, each with bold and italic (bold stands in for bold-italic); UI text is Ubuntu
-  regular and bold with 1 bit per pixel; small UI text is Noto Sans.
 
 ## Limits and security
 
@@ -47,19 +44,18 @@ families from the card, and the firmware and the simulator use the built-in fami
 - Font files from the card are fuzzed by the `epdfont` target of
   [paperust-gfx](https://github.com/paperust/paperust/tree/main/crates/paperust-gfx): parsing, lookups, measuring and
   drawing through the renderer.
-- `unsafe_code = "forbid"` for the whole workspace (`[workspace.lints]` in `Cargo.toml`). The only
-  `expect` is on the built-in fonts, which the tests parse.
+- `unsafe_code = "forbid"` for the whole workspace (`[workspace.lints]` in `Cargo.toml`).
 
 ## Usage
 
 ```rust,ignore
 use std::sync::Arc;
 
-use paperust_fonts::{EpdFont, FontFamily, Style, builtin};
+use paperust_fonts::{EpdFont, FontFamily, Style};
 
-// A built-in family by its identifier.
-let (_, family) = builtin::families().iter().find(|(id, _)| *id == builtin::READER_MEDIUM).unwrap();
-let font = family.font(Style::Bold);
+// A face built into the binary.
+static REGULAR: &[u8] = include_bytes!("regular.epdfont");
+let font = EpdFont::parse(REGULAR)?;
 let glyph = font.glyph(u32::from('A')).unwrap();
 let bitmap: &[u8] = font.bitmap(&glyph); // width * height pixels, most significant bits first
 let width: i32 = font.render_width(b"Lorem ipsum");
@@ -68,16 +64,16 @@ let width: i32 = font.render_width(b"Lorem ipsum");
 let regular = EpdFont::from_shared(Arc::new(std::fs::read("regular.epdfont")?))?;
 let bold = EpdFont::from_shared(Arc::new(std::fs::read("bold.epdfont")?))?;
 let family = FontFamily { bold: Some(bold), ..FontFamily::new(regular) };
+let width = family.font(Style::Bold).text_width(b"Lorem ipsum");
 ```
 
 ## Building and testing
 
-All tools come from the Nix dev shell (`flake.nix`); the C++ oracle runs in Docker.
+All tools come from the Nix dev shell (`flake.nix`).
 
 ```sh
 nix develop -c just check   # cargo fmt --check, clippy -D warnings, tests
 nix develop -c just test    # tests only
-just oracle                 # export the built-in fonts to assets/ (Docker)
 ```
 
 The other Paperust libraries are git dependencies on `github.com/paperust/*`. To build this
@@ -89,27 +85,25 @@ dependencies to the sibling checkouts and sets the test-data directories that te
 other repositories. See [Development setup](https://github.com/paperust/paperust#development-setup)
 and [Library repositories](https://paperust-site.paperust.workers.dev/developers/building/#library-repositories).
 
-The tests of this crate read no other repository's data. In the other direction,
-`PAPERUST_FONTS_DIR` points the tests of paperust-app at the `assets/` of this checkout.
+The tests of this crate read no other repository's data, and no other repository reads data
+of this one.
 
 CI (`.github/workflows/check.yaml`) checks out every library repository and `tools/siblings` of
 the firmware repository next to this one (with the `SIBLINGS_TOKEN` secret), installs the shared
 configuration and runs `nix develop -c just check`.
 
-## Test data and oracles
+## Test data
 
-The fonts in `assets/*.epdfont` are the goldens of this repository: the built-in fonts of PapyriX,
-exported unchanged. They are generated, never edited by hand: `just oracle` (command `fonts`, the
-default) builds `tools/oracle/fonts` with CMake against the sources of
-[papyrix-reader](https://github.com/bigbag/papyrix-reader) in a Linux container
-(`docker/oracle.Dockerfile`) and writes every built-in font as `assets/<name>.epdfont`. The C++
-sources are a papyrix-reader checkout next to this repository, or `PAPYRIX_CPP`.
+The tests build a small font in memory and parse, measure and reject damaged copies of it; there
+are no files of test data. The metrics of real faces are checked where the faces live: the
+built-in fonts in
+[paperust-builtin-fonts](https://github.com/paperust/paperust/tree/main/crates/paperust-builtin-fonts),
+the text metrics against frozen renderer snapshots in
+[paperust-gfx](https://github.com/paperust/paperust/tree/main/crates/paperust-gfx), and the page
+layout of the test books in [paperust-formats](https://github.com/paperust/paperust-formats).
 
-The unit tests parse every built-in face, check that each style has Latin and Cyrillic glyphs and
-that only the reader fonts have 2 bits per pixel, and parse, measure and reject damaged copies of
-a small font built in the test. The text metrics are compared with the C++ renderer in the tests of
-[paperust-gfx](https://github.com/paperust/paperust/tree/main/crates/paperust-gfx), and the page layout of the test books,
-which depends on them, in [paperust-formats](https://github.com/paperust/paperust-formats).
+The 15 built-in faces that this repository held until December 2026, and the program that
+exported them from PapyriX, are in its history.
 
 ## Paperust dependencies
 
@@ -120,8 +114,9 @@ Used by [paperust-layout](https://github.com/paperust/paperust-layout),
 [paperust-formats](https://github.com/paperust/paperust-formats),
 [paperust-gfx](https://github.com/paperust/paperust/tree/main/crates/paperust-gfx),
 [paperust-ui](https://github.com/paperust/paperust/tree/main/crates/paperust-ui),
-[paperust-app](https://github.com/paperust/paperust/tree/main/crates/paperust-app), and the firmware
-(`firmware/paperust-fw`) and simulator (`bins/paperust-sim`) of
+[paperust-app](https://github.com/paperust/paperust/tree/main/crates/paperust-app),
+[paperust-builtin-fonts](https://github.com/paperust/paperust/tree/main/crates/paperust-builtin-fonts),
+and the firmware (`firmware/paperust-fw`) and simulator (`bins/paperust-sim`) of
 [paperust](https://github.com/paperust/paperust).
 
 ## Documentation
@@ -129,7 +124,6 @@ Used by [paperust-layout](https://github.com/paperust/paperust-layout),
 - [Architecture: repositories](https://paperust-site.paperust.workers.dev/developers/architecture/#repositories)
 - [Features: reading](https://paperust-site.paperust.workers.dev/features/#reading)
 - [Settings: books and fonts](https://paperust-site.paperust.workers.dev/guides/settings/#books-and-fonts)
-- [Verification: oracles](https://paperust-site.paperust.workers.dev/developers/verification/#oracles)
 - [Verification: fuzzing](https://paperust-site.paperust.workers.dev/developers/verification/#fuzzing)
 - [Building: library repositories](https://paperust-site.paperust.workers.dev/developers/building/#library-repositories)
 
