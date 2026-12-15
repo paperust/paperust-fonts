@@ -7,9 +7,9 @@ Xteink e-paper readers. It reads bitmap fonts in the `.epdfont` format in place,
 the built-in fonts stay in flash as `&'static` data, and fonts loaded from the SD card share one
 buffer. [paperust-layout](https://github.com/paperust/paperust-layout) and
 [paperust-formats](https://github.com/paperust/paperust-formats) measure words with it,
-[paperust-gfx](https://github.com/paperust/paperust-gfx) draws glyphs from it,
-[paperust-ui](https://github.com/paperust/paperust-ui) and
-[paperust-app](https://github.com/paperust/paperust-app) choose fonts and styles and load the
+[paperust-gfx](https://github.com/paperust/paperust/tree/main/crates/paperust-gfx) draws glyphs from it,
+[paperust-ui](https://github.com/paperust/paperust/tree/main/crates/paperust-ui) and
+[paperust-app](https://github.com/paperust/paperust/tree/main/crates/paperust-app) choose fonts and styles and load the
 families from the card, and the firmware and the simulator use the built-in families.
 
 ## Features
@@ -45,7 +45,7 @@ families from the card, and the firmware and the simulator use the built-in fami
 - The crate sets no size limit on a font file; the caller does (paperust-app refuses fonts on the
   card larger than 4 MiB).
 - Font files from the card are fuzzed by the `epdfont` target of
-  [paperust-gfx](https://github.com/paperust/paperust-gfx): parsing, lookups, measuring and
+  [paperust-gfx](https://github.com/paperust/paperust/tree/main/crates/paperust-gfx): parsing, lookups, measuring and
   drawing through the renderer.
 - `unsafe_code = "forbid"` for the whole workspace (`[workspace.lints]` in `Cargo.toml`). The only
   `expect` is on the built-in fonts, which the tests parse.
@@ -108,7 +108,7 @@ sources are a papyrix-reader checkout next to this repository, or `PAPYRIX_CPP`.
 The unit tests parse every built-in face, check that each style has Latin and Cyrillic glyphs and
 that only the reader fonts have 2 bits per pixel, and parse, measure and reject damaged copies of
 a small font built in the test. The text metrics are compared with the C++ renderer in the tests of
-[paperust-gfx](https://github.com/paperust/paperust-gfx), and the page layout of the test books,
+[paperust-gfx](https://github.com/paperust/paperust/tree/main/crates/paperust-gfx), and the page layout of the test books,
 which depends on them, in [paperust-formats](https://github.com/paperust/paperust-formats).
 
 ## Paperust dependencies
@@ -118,9 +118,9 @@ which depends on them, in [paperust-formats](https://github.com/paperust/paperus
 
 Used by [paperust-layout](https://github.com/paperust/paperust-layout),
 [paperust-formats](https://github.com/paperust/paperust-formats),
-[paperust-gfx](https://github.com/paperust/paperust-gfx),
-[paperust-ui](https://github.com/paperust/paperust-ui),
-[paperust-app](https://github.com/paperust/paperust-app), and the firmware
+[paperust-gfx](https://github.com/paperust/paperust/tree/main/crates/paperust-gfx),
+[paperust-ui](https://github.com/paperust/paperust/tree/main/crates/paperust-ui),
+[paperust-app](https://github.com/paperust/paperust/tree/main/crates/paperust-app), and the firmware
 (`firmware/paperust-fw`) and simulator (`bins/paperust-sim`) of
 [paperust](https://github.com/paperust/paperust).
 
