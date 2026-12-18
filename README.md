@@ -5,8 +5,7 @@ The `.epdfont` font format and font families.
 The font layer of [Paperust](https://github.com/paperust/paperust), an independent firmware for
 Xteink e-paper readers. It reads bitmap fonts in the `.epdfont` format in place, without copying:
 fonts built into a binary stay in flash as `&'static` data, and fonts loaded from the SD card
-share one buffer. [paperust-layout](https://github.com/paperust/paperust-layout) and
-[paperust-formats](https://github.com/paperust/paperust-formats) measure words with it,
+share one buffer. [paperust-layout](https://github.com/paperust/paperust-layout) measures words with it,
 [paperust-gfx](https://github.com/paperust/paperust/tree/main/crates/paperust-gfx) draws glyphs from it,
 [paperust-ui](https://github.com/paperust/paperust/tree/main/crates/paperust-ui) and
 [paperust-app](https://github.com/paperust/paperust/tree/main/crates/paperust-app) choose fonts and styles and load the
@@ -100,7 +99,8 @@ built-in fonts in
 [paperust-builtin-fonts](https://github.com/paperust/paperust/tree/main/crates/paperust-builtin-fonts),
 the text metrics against frozen renderer snapshots in
 [paperust-gfx](https://github.com/paperust/paperust/tree/main/crates/paperust-gfx), and the page
-layout of the test books in [paperust-formats](https://github.com/paperust/paperust-formats).
+layout of the test books of [paperust-formats](https://github.com/paperust/paperust-formats) in
+[paperust-app](https://github.com/paperust/paperust/tree/main/crates/paperust-app).
 
 The 15 built-in faces that this repository held until December 2026, and the program that
 exported them from PapyriX, are in its history.
@@ -111,7 +111,6 @@ exported them from PapyriX, are in its history.
   combining marks, Arabic and Thai shaping for measuring.
 
 Used by [paperust-layout](https://github.com/paperust/paperust-layout),
-[paperust-formats](https://github.com/paperust/paperust-formats),
 [paperust-gfx](https://github.com/paperust/paperust/tree/main/crates/paperust-gfx),
 [paperust-ui](https://github.com/paperust/paperust/tree/main/crates/paperust-ui),
 [paperust-app](https://github.com/paperust/paperust/tree/main/crates/paperust-app),
