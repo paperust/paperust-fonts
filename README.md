@@ -1,6 +1,6 @@
 # paperust-fonts
 
-The `.epdfont` font format and font families.
+The `.epdfont` font format, font families and a shaper.
 
 The font layer of [Paperust](https://github.com/paperust/paperust), an independent firmware for
 Xteink e-paper readers. It reads bitmap fonts in the `.epdfont` format in place: fonts built into
@@ -38,6 +38,21 @@ holds the faces built into the firmware. The converter `tools/epdfont` writes ve
   the advances in sixteenths and each glyph goes to the pixel nearest the pen, with `kerning`
   the pen moves by the kerning of each pair of glyphs in a word. `place` gives each glyph with
   its position (and bitmap), for the renderer to draw what was measured.
+- Shaping: a `Shaper` places the glyphs of a `Run` (text in one direction) in drawing order,
+  left to right, each a `GlyphPos` (code point, glyph, origin `x`, `y` down from the baseline)
+  handed to a closure with its bitmap, and returns its `Extent` (where the pen ends, the box of
+  the ink); `width` is what the layout gives the run. The layout measures and the renderer
+  draws with the same shaper, so they cannot drift. `TextShaper` is the reader's: with `runs`
+  off, the shaping of layout version 3 (as `render_width` and `place` above: Arabic text in its
+  own visual order, Thai in clusters, the width the ink box), which the screens keep; with
+  `runs` on, a run of one direction the caller resolved
+  ([paperust-text](https://github.com/paperust/paperust-text) `bidi`): Arabic letters joined in
+  logical order, a right-to-left run drawn from its end with its brackets mirrored and its
+  combining marks over their letters, Thai in clusters, every glyph at the pixel nearest a pen
+  moved by the advances and the kerning of the `Spacing`; `advance_widths` measures a run by
+  its advance rather than its ink. Nothing is allocated per glyph: a run is placed as it is
+  read, and one to reorder or join is decoded on the stack (up to `STACK_CODEPOINTS`, 64 code
+  points; a longer one on the heap).
 - `GlyphCache`: the cache of the faces of a family read from files, of a budget of bytes its
   owner gives (the firmware: 16 KiB on the C3, 32 KiB on the S3): the metrics of the glyphs in
   use in least-recently-used slots of 32 bytes (half the budget: 227 slots in 16 KiB), their
