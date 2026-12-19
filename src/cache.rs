@@ -583,7 +583,9 @@ impl Cache {
 
     fn kerning(&mut self, face: u16, left: u8, right: u8) -> i16 {
         let Some(kerning) = self.faces[usize::from(face)].tables.kerning else { return 0 };
-        let Some(at) = kerning.cell(left, right) else { return 0 };
+        if left == 0 || right == 0 {
+            return 0;
+        }
         let key = (u32::from(face) << 16) | (u32::from(left) << 8) | u32::from(right);
         let index = hash(key, self.kerning.len());
         let cell = self.kerning[index];
@@ -592,10 +594,19 @@ impl Cache {
             return cell.value;
         }
         self.stats.kerning_misses += 1;
-        let mut bytes = [0; 2];
-        let size = usize::from(kerning.cell_size.get());
-        let Some(()) = self.read(face, |_, source| source.read_at(at, &mut bytes[..size])) else { return 0 };
-        let value = kerning.decode(&bytes);
+        let mut failed = false;
+        let value = self
+            .read(face, |_, source| {
+                Ok(kerning.find(left, right, &mut |at, out| {
+                    let read = source.read_at(at, out).ok();
+                    failed |= read.is_none();
+                    read
+                }))
+            })
+            .unwrap_or(0);
+        if failed {
+            return 0;
+        }
         self.kerning[index] = KerningCell { face: face + 1, left, right, value };
         value
     }

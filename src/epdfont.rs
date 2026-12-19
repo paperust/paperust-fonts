@@ -160,9 +160,12 @@ impl Lookup for Memory<'_> {
 
     fn kerning(&mut self, left: &Glyph, right: &Glyph) -> i16 {
         let Some(kerning) = self.tables.kerning else { return 0 };
-        let Some(at) = kerning.cell(left.kern_left, right.kern_right) else { return 0 };
-        let at = at as usize;
-        kerning.decode(&self.bytes[at..at + usize::from(kerning.cell_size.get())])
+        let bytes = self.bytes;
+        kerning.find(left.kern_left, right.kern_right, &mut |at, out| {
+            let at = usize::try_from(at).ok()?;
+            out.copy_from_slice(bytes.get(at..at + out.len())?);
+            Some(())
+        })
     }
 
     fn bitmap(&mut self, glyph: &Glyph) -> Option<&[u8]> {
@@ -351,10 +354,27 @@ impl<'a> EpdFont<'a> {
         let read = |source: &mut dyn ReadAt| -> Option<crate::write::KerningClasses> {
             let size = usize::from(kerning.cell_size.get());
             let mut cells = Vec::new();
-            let mut bytes = vec![0; usize::try_from(kerning.bytes()).ok()?];
-            source.read_at(u64::from(kerning.offset), &mut bytes).ok()?;
-            for cell in bytes.chunks_exact(size) {
-                cells.push(kerning.decode(cell));
+            if kerning.sparse {
+                for left in 1..=kerning.left_classes {
+                    for right in 1..=kerning.right_classes {
+                        let mut failed = false;
+                        let value = kerning.find(left as u8, right as u8, &mut |at, out| {
+                            let read = source.read_at(at, out).ok();
+                            failed |= read.is_none();
+                            read
+                        });
+                        if failed {
+                            return None;
+                        }
+                        cells.push(value);
+                    }
+                }
+            } else {
+                let mut bytes = vec![0; usize::try_from(kerning.bytes()).ok()?];
+                source.read_at(u64::from(kerning.offset), &mut bytes).ok()?;
+                for cell in bytes.chunks_exact(size) {
+                    cells.push(kerning.decode(cell));
+                }
             }
             Some(crate::write::KerningClasses {
                 left_classes: kerning.left_classes,

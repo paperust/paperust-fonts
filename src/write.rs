@@ -154,16 +154,44 @@ impl FontBuilder {
                 return Err(FontError::Corrupt);
             }
             let wide = kerning.cells.iter().any(|cell| i8::try_from(*cell).is_err());
-            let mut section = Vec::with_capacity(KERNING_HEADER_SIZE as usize + cells * 2);
-            section.extend(if wide { 2u16 } else { 1u16 }.to_le_bytes());
-            section.extend(0u16.to_le_bytes());
-            section.extend(kerning.left_classes.to_le_bytes());
-            section.extend(kerning.right_classes.to_le_bytes());
-            for cell in &kerning.cells {
+            let size = if wide { 2 } else { 1 };
+            let push_cell = |section: &mut Vec<u8>, cell: i16| {
                 if wide {
                     section.extend(cell.to_le_bytes());
                 } else {
-                    section.push(*cell as i8 as u8);
+                    section.push(cell as i8 as u8);
+                }
+            };
+            // The sparse rows (format 1) when they are smaller than the matrix (format 0) and
+            // the classes fit their u8 and the pairs their u16 index.
+            let pairs = kerning.cells.iter().filter(|cell| **cell != 0).count();
+            let sparse_bytes = (usize::from(kerning.left_classes) + 1) * 2 + pairs * (1 + size);
+            let sparse = sparse_bytes < cells * size
+                && kerning.left_classes <= 255
+                && kerning.right_classes <= 255
+                && pairs <= usize::from(u16::MAX);
+            let mut section = Vec::with_capacity(KERNING_HEADER_SIZE as usize + cells * 2);
+            section.extend((size as u16).to_le_bytes());
+            section.extend(u16::from(sparse).to_le_bytes());
+            section.extend(kerning.left_classes.to_le_bytes());
+            section.extend(kerning.right_classes.to_le_bytes());
+            let right = usize::from(kerning.right_classes);
+            if sparse {
+                let mut start = 0u16;
+                section.extend(start.to_le_bytes());
+                for row in kerning.cells.chunks(right.max(1)) {
+                    start += row.iter().filter(|cell| **cell != 0).count() as u16;
+                    section.extend(start.to_le_bytes());
+                }
+                for row in kerning.cells.chunks(right.max(1)) {
+                    for (class, cell) in row.iter().enumerate().filter(|(_, cell)| **cell != 0) {
+                        section.push(class as u8 + 1);
+                        push_cell(&mut section, *cell);
+                    }
+                }
+            } else {
+                for cell in &kerning.cells {
+                    push_cell(&mut section, *cell);
                 }
             }
             sections.push((TAG_KERNING, section));

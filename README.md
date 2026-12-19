@@ -100,7 +100,7 @@ file; the writer aligns sections to 4 bytes.
 | `CMAP` (required) | u16 record size (12 to 255), u16 reserved, u32 count; records: u32 first code point, u32 last, u32 identifier of the first glyph; sorted, disjoint |
 | `GLYF` (required) | u16 record size (16 to 255), u16 reserved, u32 count; records, the glyph identifier being the index: u8 width, u8 height, u8 advance in whole pixels, u8 flags (0), i16 left, i16 top (from the baseline up to the first row), u16 advance in sixteenths of a pixel, u8 left kerning class, u8 right kerning class, u32 offset of the bitmap in `BITS` |
 | `BITS` (required) | the glyph bitmaps, each `ceil(width * height * bits / 8)` bytes at its offset |
-| `KERN` (optional) | u16 cell size (1 or 2), u16 format (0), u16 left class count L, u16 right class count R; then L × R signed cells, row by row: the kerning in sixteenths of a pixel of a glyph of left class l before one of right class r is cell `(l - 1) * R + (r - 1)`; class 0 has no kerning |
+| `KERN` (optional) | u16 cell size (1 or 2), u16 format (0 or 1), u16 left class count L, u16 right class count R. Format 0: L × R signed cells, row by row: the kerning in sixteenths of a pixel of a glyph of left class l before one of right class r is cell `(l - 1) * R + (r - 1)`; class 0 has no kerning. Format 1 (sparse rows, L and R at most 255): L + 1 u16 starts of the rows, the first 0, then the pairs, a u8 right class and a signed cell each, sorted by the right class in each row; the pairs of row l are those from start l - 1 to start l, and a pair not there has no kerning. The writer picks the smaller |
 | `NAME` (optional) | u16 count, u16 reserved; entries: u16 string identifier, u16 length, u32 offset from the start of the section; UTF-8 strings. Identifiers: 1 family, 2 style, 3 source (the outline font and the pixel size), 4 copyright and license, 5 the program that wrote the file |
 
 The whole-pixel advance is the advance of version 1, kept so that text spaced as before measures
@@ -110,7 +110,8 @@ Forward compatibility: a reader skips sections of tags it does not know and read
 prefix of `METR` and of each record (the record size says how long a record is), so a later
 writer can add sections, fields at the end of `METR` and fields at the end of records (up to a
 record of 255 bytes, which this reader requires) without a new version. A `KERN` of another
-cell size or format is ignored (the font has no kerning). A change that older readers would misread changes the version in the header; readers refuse
+cell size or format is ignored (the font has no kerning); format 1 came after format 0, so an
+older reader draws a font of sparse rows without kerning. A change that older readers would misread changes the version in the header; readers refuse
 versions they do not know.
 
 ## The converter
