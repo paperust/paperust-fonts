@@ -47,8 +47,9 @@ holds the faces built into the firmware. The converter `tools/epdfont` writes ve
   own visual order, Thai in clusters, the width the ink box), which the screens keep; with
   `runs` on, a run of one direction the caller resolved
   ([paperust-text](https://github.com/paperust/paperust-text) `bidi`): Arabic letters joined in
-  logical order, a right-to-left run drawn from its end with its brackets mirrored and its
-  combining marks over their letters, Thai in clusters, every glyph at the pixel nearest a pen
+  logical order with the presentation forms the font has (a letter whose forms it lacks is
+  drawn as itself, unjoined), a right-to-left run drawn from its end with its brackets mirrored
+  and its marks (combining marks, harakat, Hebrew points) over their letters, Thai in clusters, every glyph at the pixel nearest a pen
   moved by the advances and the kerning of the `Spacing`; `advance_widths` measures a run by
   its advance rather than its ink. Nothing is allocated per glyph: a run is placed as it is
   read, and one to reorder or join is decoded on the stack (up to `STACK_CODEPOINTS`, 64 code
