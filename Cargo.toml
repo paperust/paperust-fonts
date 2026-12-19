@@ -22,6 +22,7 @@ paperust-text = { git = "https://github.com/paperust/paperust-text" }
 workspace = true
 
 [workspace]
+members = [".", "tools/epdfont"]
 resolver = "3"
 
 [workspace.package]
