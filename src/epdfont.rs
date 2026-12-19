@@ -239,7 +239,7 @@ impl<'a> EpdFont<'a> {
     }
 
     /// Runs `f` with the font's lookup: the bytes in memory, or the cache, locked once.
-    fn with_lookup<R>(&self, f: impl FnOnce(&mut dyn Lookup) -> R) -> R {
+    pub(crate) fn with_lookup<R>(&self, f: impl FnOnce(&mut dyn Lookup) -> R) -> R {
         match self.source() {
             Source::Bytes(bytes) => f(&mut Memory { bytes, tables: &self.tables }),
             Source::File(face) => face.with_lookup(f),
@@ -391,7 +391,7 @@ impl<'a> EpdFont<'a> {
         }
         self.with_lookup(|lookup| {
             let (mut min_x, mut min_y, mut max_x, mut max_y) = (0, 0, 0, 0);
-            place(lookup, text, spacing, false, &mut |placed, _| {
+            let _ = place(lookup, text, spacing, false, &mut |placed, _| {
                 let glyph = &placed.glyph;
                 let left = placed.x + i32::from(glyph.left);
                 min_x = min_x.min(left);
@@ -447,7 +447,9 @@ impl<'a> EpdFont<'a> {
     /// missing en, em and no-break spaces, which move the pen by the space's advance (two for
     /// the em space); a missing combining mark is left out. `f` must not use this font.
     pub fn place(&self, text: &[u8], spacing: Spacing, bitmaps: bool, f: &mut dyn FnMut(&Placed, Option<&[u8]>)) {
-        self.with_lookup(|lookup| place(lookup, text, spacing, bitmaps, f));
+        self.with_lookup(|lookup| {
+            place(lookup, text, spacing, bitmaps, f);
+        });
     }
 }
 
@@ -481,17 +483,19 @@ fn advance_or_question(lookup: &mut dyn Lookup, cp: u32) -> i32 {
 }
 
 /// The pixel nearest a pen position in sixteenths.
-fn nearest_pixel(pen: i32) -> i32 {
+pub(crate) fn nearest_pixel(pen: i32) -> i32 {
     (pen + 8) >> 4
 }
 
-fn place(
+/// Places the glyphs of a text as [`EpdFont::place`] describes; returns where the pen ends, in
+/// sixteenths of a pixel.
+pub(crate) fn place(
     lookup: &mut dyn Lookup,
     text: &[u8],
     spacing: Spacing,
     bitmaps: bool,
     f: &mut dyn FnMut(&Placed, Option<&[u8]>),
-) {
+) -> i32 {
     let advance = |glyph: &Glyph| {
         if spacing.fractional { i32::from(glyph.advance) } else { i32::from(glyph.advance_x) * 16 }
     };
@@ -537,6 +541,7 @@ fn place(
         pen += advance(&glyph);
         previous = Some(glyph);
     }
+    pen
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 [package]
 name = "paperust-fonts"
-description = "Bitmap fonts in the .epdfont format, read in place, and font families"
+description = "Bitmap fonts in the .epdfont format, read in place, font families and a shaper"
 keywords = ["font", "bitmap-font", "e-ink", "epdfont"]
 categories = ["text-processing", "embedded"]
 readme = "README.md"
