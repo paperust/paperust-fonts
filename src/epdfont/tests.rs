@@ -415,3 +415,10 @@ fn faces_of_a_family_share_the_cache() {
     let family = crate::FontFamily { bold: Some(bold), ..crate::FontFamily::new(regular) };
     assert!(!family.read_failed());
 }
+
+/// The reader keeps dozens of faces (four sizes of three styles and the interface), in every
+/// family it registers: a face stays a small handle on its bytes or its file.
+#[test]
+fn a_face_is_small() {
+    assert!(std::mem::size_of::<EpdFont<'static>>() <= 96, "{}", std::mem::size_of::<EpdFont<'static>>());
+}

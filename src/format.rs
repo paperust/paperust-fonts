@@ -69,7 +69,7 @@ pub(crate) fn u32_at(bytes: &[u8], offset: usize) -> u32 {
 /// An array of fixed-size records in the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Records {
-    pub(crate) offset: u64,
+    pub(crate) offset: u32,
     pub(crate) count: u32,
     /// The size of one record in the file, at least the size this reader decodes.
     pub(crate) size: u32,
@@ -77,14 +77,14 @@ pub(crate) struct Records {
 
 impl Records {
     pub(crate) fn at(&self, index: u32) -> u64 {
-        self.offset + u64::from(index) * u64::from(self.size)
+        u64::from(self.offset) + u64::from(index) * u64::from(self.size)
     }
 }
 
 /// The class kerning of version 2: a matrix of left by right classes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Kerning {
-    pub(crate) offset: u64,
+    pub(crate) offset: u32,
     /// 1 or 2 bytes, signed.
     pub(crate) cell_size: u8,
     pub(crate) left_classes: u16,
@@ -100,7 +100,7 @@ impl Kerning {
             return None;
         }
         let index = u64::from(left - 1) * u64::from(self.right_classes) + u64::from(right - 1);
-        Some(self.offset + index * u64::from(self.cell_size))
+        Some(u64::from(self.offset) + index * u64::from(self.cell_size))
     }
 
     pub(crate) fn decode(&self, cell: &[u8]) -> i16 {
@@ -123,11 +123,12 @@ pub(crate) struct Tables {
     pub(crate) descender: i16,
     pub(crate) intervals: Records,
     pub(crate) glyphs: Records,
-    /// Offset and length of the bitmaps.
-    pub(crate) bitmaps: (u64, u64),
+    /// Offset and length of the bitmaps. Offsets are of 32 bits, as the file is at most 4 GiB,
+    /// to keep a font small: the families of the reader hold dozens.
+    pub(crate) bitmaps: (u32, u32),
     pub(crate) kerning: Option<Kerning>,
     /// Offset and length of the names.
-    pub(crate) names: Option<(u64, u64)>,
+    pub(crate) names: Option<(u32, u32)>,
 }
 
 fn records(offset: u64, count: u64, size: u32, end_of: u64) -> Result<Records, FontError> {
@@ -135,7 +136,12 @@ fn records(offset: u64, count: u64, size: u32, end_of: u64) -> Result<Records, F
     if offset.checked_add(bytes).is_none_or(|end| end > end_of) {
         return Err(FontError::Corrupt);
     }
-    Ok(Records { offset, count: u32::try_from(count).map_err(|_| FontError::Corrupt)?, size })
+    Ok(Records { offset: narrow(offset)?, count: u32::try_from(count).map_err(|_| FontError::Corrupt)?, size })
+}
+
+/// An offset or a length inside a file of at most 4 GiB ([`Tables::parse`] refuses larger ones).
+fn narrow(value: u64) -> Result<u32, FontError> {
+    u32::try_from(value).map_err(|_| FontError::Corrupt)
 }
 
 impl Tables {
@@ -144,6 +150,9 @@ impl Tables {
     pub(crate) fn parse(source: &mut dyn ReadAt, len: u64) -> Result<Self, FontError> {
         if len < HEADER_SIZE as u64 {
             return Err(FontError::TooShort);
+        }
+        if len > u64::from(u32::MAX) {
+            return Err(FontError::Corrupt);
         }
         let mut header = [0; HEADER_SIZE];
         source.read_at(0, &mut header)?;
@@ -181,7 +190,7 @@ impl Tables {
             descender: i16_at(&metrics, 4),
             intervals,
             glyphs,
-            bitmaps: (bitmaps_at, bitmap_len),
+            bitmaps: (narrow(bitmaps_at)?, narrow(bitmap_len)?),
             kerning: None,
             names: None,
         })
@@ -242,9 +251,12 @@ impl Tables {
             descender: i16_at(&fields, 4),
             intervals,
             glyphs,
-            bitmaps,
+            bitmaps: (narrow(bitmaps.0)?, narrow(bitmaps.1)?),
             kerning,
-            names,
+            names: match names {
+                Some((offset, length)) => Some((narrow(offset)?, narrow(length)?)),
+                None => None,
+            },
         })
     }
 
@@ -270,7 +282,7 @@ impl Tables {
             let data_length = usize::from(u16_at(record, 8));
             let data_offset = u32_at(record, 10);
             let end = u64::from(data_offset) + bitmap_len.max(data_length) as u64;
-            (end <= self.bitmaps.1).then_some(())?;
+            (end <= u64::from(self.bitmaps.1)).then_some(())?;
             Glyph {
                 id,
                 width,
@@ -285,7 +297,7 @@ impl Tables {
             }
         } else {
             let data_offset = u32_at(record, 12);
-            (u64::from(data_offset) + bitmap_len as u64 <= self.bitmaps.1).then_some(())?;
+            (u64::from(data_offset) + bitmap_len as u64 <= u64::from(self.bitmaps.1)).then_some(())?;
             Glyph {
                 id,
                 width,
@@ -336,12 +348,14 @@ impl Tables {
     /// The byte range of a glyph's bitmap in the file. [`Tables::decode_glyph`] checked it.
     pub(crate) fn bitmap_range(&self, glyph: &Glyph) -> (u64, usize) {
         let len = (usize::from(glyph.width) * usize::from(glyph.height) * self.bits()).div_ceil(8);
-        (self.bitmaps.0 + u64::from(glyph.data_offset), len)
+        (u64::from(self.bitmaps.0) + u64::from(glyph.data_offset), len)
     }
 
     /// Reads one string of the names.
     pub(crate) fn name(&self, source: &mut dyn ReadAt, id: u16) -> Result<Option<String>, FontError> {
-        let Some((offset, length)) = self.names else { return Ok(None) };
+        let Some((offset, length)) = self.names.map(|(offset, length)| (u64::from(offset), u64::from(length))) else {
+            return Ok(None);
+        };
         if length < u64::from(NAMES_HEADER_SIZE) {
             return Ok(None);
         }
@@ -400,7 +414,7 @@ fn kerning_matrix(source: &mut dyn ReadAt, (offset, length): (u64, u64)) -> Resu
         return Ok(None);
     }
     let kerning = Kerning {
-        offset: offset + u64::from(KERNING_HEADER_SIZE),
+        offset: narrow(offset + u64::from(KERNING_HEADER_SIZE))?,
         cell_size: cell_size as u8,
         left_classes: u16_at(&header, 4),
         right_classes: u16_at(&header, 6),
