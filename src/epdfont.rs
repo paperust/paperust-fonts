@@ -161,7 +161,7 @@ impl Lookup for Memory<'_> {
 fn bitmap_in<'b>(bytes: &'b [u8], tables: &Tables, glyph: &Glyph) -> Option<&'b [u8]> {
     let (offset, len) = tables.bitmap_range(glyph);
     let end = u64::from(glyph.data_offset) + len as u64;
-    if end > tables.bitmaps.1 {
+    if end > u64::from(tables.bitmaps.1) {
         return None;
     }
     let start = usize::try_from(offset).ok()?;
@@ -325,7 +325,7 @@ impl<'a> EpdFont<'a> {
             let size = usize::from(kerning.cell_size);
             let mut cells = Vec::new();
             let mut bytes = vec![0; usize::try_from(kerning.bytes()).ok()?];
-            source.read_at(kerning.offset, &mut bytes).ok()?;
+            source.read_at(u64::from(kerning.offset), &mut bytes).ok()?;
             for cell in bytes.chunks_exact(size) {
                 cells.push(kerning.decode(cell));
             }

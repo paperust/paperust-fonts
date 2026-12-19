@@ -462,7 +462,7 @@ impl Cache {
     fn bitmap(&mut self, face: u16, index: u16, glyph: &Glyph) -> Option<&[u8]> {
         let tables = self.faces[usize::from(face)].tables;
         let (offset, len) = tables.bitmap_range(glyph);
-        if u64::from(glyph.data_offset) + len as u64 > tables.bitmaps.1 {
+        if u64::from(glyph.data_offset) + len as u64 > u64::from(tables.bitmaps.1) {
             return None;
         }
         let size = self.ring.len() as u64;
