@@ -264,7 +264,9 @@ fn apply_outline(builder: &mut FontBuilder, face: &Face, size: Option<f64>, kern
     Ok(report)
 }
 
-/// The lookups of the `kern` feature of every script, in order.
+/// The lookups of the `kern` feature of every script and language system, merged (each once,
+/// in order): a face of this format has one kerning for all scripts, so a font that kerns a
+/// pair differently per script gets the sum of its lookups that apply.
 fn kern_lookups(face: &Face) -> Vec<u16> {
     let Some(gpos) = face.tables().gpos else { return Vec::new() };
     let mut lookups = BTreeSet::new();

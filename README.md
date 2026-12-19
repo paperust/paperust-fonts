@@ -40,7 +40,8 @@ holds the faces built into the firmware. The converter `tools/epdfont` writes ve
   its position (and bitmap), for the renderer to draw what was measured.
 - `GlyphCache`: the cache of the faces of a family read from files, of a budget of bytes its
   owner gives (the firmware: 16 KiB on the C3, 32 KiB on the S3): the metrics of the glyphs in
-  use in least-recently-used slots, their bitmaps in a ring, kerning cells in a table, and the
+  use in least-recently-used slots of 32 bytes (half the budget: 227 slots in 16 KiB), their
+  bitmaps in a ring, kerning cells in a table (a sixteenth), and the
   intervals of each face (up to `MAX_INTERVAL_BYTES`, 4 KiB; a face with more is searched in its
   file). `stats` counts hits, misses and reads. A read that fails (the card removed) marks the
   face (`read_failed`, `FontFamily::read_failed`): the glyphs not in the cache are missing from
@@ -79,9 +80,9 @@ file; the writer aligns sections to 4 bytes.
 
 | Section | Content |
 | --- | --- |
-| `METR` (required) | u16 line height (px), i16 ascender, i16 descender, u16 units per pixel of the advances and the kerning (16), 4 reserved |
-| `CMAP` (required) | u16 record size (at least 12), u16 reserved, u32 count; records: u32 first code point, u32 last, u32 identifier of the first glyph; sorted, disjoint |
-| `GLYF` (required) | u16 record size (at least 16), u16 reserved, u32 count; records, the glyph identifier being the index: u8 width, u8 height, u8 advance in whole pixels, u8 flags (0), i16 left, i16 top (from the baseline up to the first row), u16 advance in sixteenths of a pixel, u8 left kerning class, u8 right kerning class, u32 offset of the bitmap in `BITS` |
+| `METR` (required) | u16 line height (px, 1 to 1024), i16 ascender, i16 descender, u16 units per pixel of the advances and the kerning (16), 4 reserved |
+| `CMAP` (required) | u16 record size (12 to 255), u16 reserved, u32 count; records: u32 first code point, u32 last, u32 identifier of the first glyph; sorted, disjoint |
+| `GLYF` (required) | u16 record size (16 to 255), u16 reserved, u32 count; records, the glyph identifier being the index: u8 width, u8 height, u8 advance in whole pixels, u8 flags (0), i16 left, i16 top (from the baseline up to the first row), u16 advance in sixteenths of a pixel, u8 left kerning class, u8 right kerning class, u32 offset of the bitmap in `BITS` |
 | `BITS` (required) | the glyph bitmaps, each `ceil(width * height * bits / 8)` bytes at its offset |
 | `KERN` (optional) | u16 cell size (1 or 2), u16 format (0), u16 left class count L, u16 right class count R; then L × R signed cells, row by row: the kerning in sixteenths of a pixel of a glyph of left class l before one of right class r is cell `(l - 1) * R + (r - 1)`; class 0 has no kerning |
 | `NAME` (optional) | u16 count, u16 reserved; entries: u16 string identifier, u16 length, u32 offset from the start of the section; UTF-8 strings. Identifiers: 1 family, 2 style, 3 source (the outline font and the pixel size), 4 copyright and license, 5 the program that wrote the file |
@@ -92,8 +93,8 @@ the same; the advance in sixteenths is the outline's at the size the bitmaps wer
 Forward compatibility: a reader skips sections of tags it does not know and reads the known
 prefix of `METR` and of each record (the record size says how long a record is), so a later
 writer can add sections, fields at the end of `METR` and fields at the end of records (up to a
-record of 255 bytes, which this reader requires) without a new version. A `KERN` of another cell size or format is ignored (the font has no kerning). A
-change that older readers would misread changes the version in the header; readers refuse
+record of 255 bytes, which this reader requires) without a new version. A `KERN` of another
+cell size or format is ignored (the font has no kerning). A change that older readers would misread changes the version in the header; readers refuse
 versions they do not know.
 
 ## The converter
@@ -111,8 +112,10 @@ Without `--outline` the glyphs, bitmaps and whole advances stay as they are and 
 kerning, so text measures exactly as with the old file. With the outline font (TrueType or
 OpenType) the bitmaps were made from, each glyph the outlines have gets its advance in
 sixteenths of a pixel and the kerning of the font's `kern` feature (GPOS pair adjustments, or the
-legacy `kern` table), at the pixel size of the bitmaps: `--size PX`, or by default the size at
-which the most rounded outline advances equal the whole advances of the bitmaps (the built-in
+legacy `kern` table; the lookups of every script and language system are merged, as a face has
+one kerning for all scripts), at the pixel size of the bitmaps: `--size PX`, or by default the
+roundest size, in steps of 1/64 px, of the longest run of sizes at which the most rounded
+outline advances equal the whole advances of the bitmaps (the built-in
 reader faces match at 25, 29, 33 and 38 px in 917 to 923 of their 926 Latin, Greek and Cyrillic
 glyphs). The kerning pairs become left and right classes (the distinct rows and columns of the
 pair matrix, at most 255 of each); `--no-kerning` leaves them out. The family, style, source and
@@ -127,8 +130,11 @@ file is read back before it is saved.
   table; every glyph bitmap inside the bitmap table. A damaged file is a `FontError`
   (`TooShort`, `BadMagic`, `UnsupportedVersion`, `Corrupt`), not a panic; after validation every
   lookup stays inside the tables.
+- A line height of 0 or more than 1024 pixels is refused (`Corrupt`), so a layout always moves
+  down the page.
 - `EpdFont::open` checks the header, the directory and the section sizes against the file's
-  length, and the intervals it keeps; a glyph is checked when it is read (a glyph whose bitmap
+  length, and all intervals (sorted, disjoint, inside the glyph table; read in pieces of 768
+  bytes, kept when they take at most 4 KiB); a glyph is checked when it is read (a glyph whose bitmap
   lies outside the bitmaps is missing), and a bitmap is given only for a glyph of the font as it
   was read, so every slice has the bytes its width and height need. A failed read is
   `FontError::Read` when the font opens, and a missing glyph after.

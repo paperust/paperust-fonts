@@ -1,7 +1,7 @@
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
 use super::*;
-use crate::format::{HEADER_SIZE, INTERVAL_SIZE};
+use crate::format::{ARRAY_HEADER_SIZE, DIRECTORY_ENTRY_SIZE, HEADER_SIZE, INTERVAL_SIZE, TAG_CMAP};
 use crate::write::{FontBuilder, GlyphData, KerningClasses, names};
 
 const V1_METRICS_SIZE: usize = 18;
@@ -421,4 +421,56 @@ fn faces_of_a_family_share_the_cache() {
 #[test]
 fn a_face_is_small() {
     assert!(std::mem::size_of::<EpdFont<'static>>() <= 72, "{}", std::mem::size_of::<EpdFont<'static>>());
+}
+
+/// A line of no height would let a page take lines without end, and one taller than any
+/// screen is no font of this reader: both are refused, in memory and in a file.
+#[test]
+fn line_heights_of_zero_or_past_1024_are_refused() {
+    for (line_height, good) in [(0, false), (1, true), (1024, true), (1025, false)] {
+        let bytes = FontBuilder { line_height, ..generated(10) }.to_bytes().unwrap();
+        assert_eq!(EpdFont::parse(&bytes).is_ok(), good, "{line_height}");
+        let cache = GlyphCache::new(0);
+        assert_eq!(EpdFont::open(Cursor::new(bytes), &cache).is_ok(), good, "{line_height}");
+    }
+    let mut v1 = tiny_font();
+    v1[HEADER_SIZE] = 0;
+    assert_eq!(EpdFont::parse(&v1).err(), Some(FontError::Corrupt));
+}
+
+/// Where the cmap of a font of version 2 is: its records.
+fn cmap_records(bytes: &[u8]) -> usize {
+    let sections = usize::from(u16::from_le_bytes([bytes[8], bytes[9]]));
+    (0..sections)
+        .map(|index| HEADER_SIZE + index * DIRECTORY_ENTRY_SIZE)
+        .find(|at| bytes[*at..*at + 4] == TAG_CMAP)
+        .map(|at| u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize)
+        .unwrap()
+        + ARRAY_HEADER_SIZE as usize
+}
+
+/// Intervals too many to keep in memory are still checked when a file opens, so a search in
+/// the file finds no overlapping or unsorted ones; the map of characters has no more entries
+/// than glyphs.
+#[test]
+fn intervals_searched_in_the_file_are_checked_when_it_opens() {
+    let count = (crate::MAX_INTERVAL_BYTES / INTERVAL_SIZE as usize + 20) as u32;
+    let builder =
+        FontBuilder { char_map: (0..count).map(|index| (0x20 + 2 * index, index)).collect(), ..generated(count) };
+    let bytes = builder.to_bytes().unwrap();
+    let cache = GlyphCache::new(0);
+    let font = EpdFont::open(Cursor::new(bytes.clone()), &cache).unwrap();
+    assert_eq!(font.char_map().len(), count as usize);
+    assert_eq!(font.glyph(0x20 + 2 * (count - 1)).map(|glyph| glyph.id), Some(count - 1));
+    // The last two intervals swapped: unsorted.
+    let at = cmap_records(&bytes) + (count as usize - 2) * INTERVAL_SIZE as usize;
+    let mut swapped = bytes.clone();
+    let (a, b) = swapped[at..at + 2 * INTERVAL_SIZE as usize].split_at_mut(INTERVAL_SIZE as usize);
+    a.swap_with_slice(b);
+    assert_eq!(EpdFont::open(Cursor::new(swapped), &cache).err(), Some(FontError::Corrupt));
+    // The last interval spanning every code point past the glyphs.
+    let mut wide = bytes;
+    let last = cmap_records(&wide) + (count as usize - 1) * INTERVAL_SIZE as usize;
+    wide[last + 4..last + 8].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(EpdFont::open(Cursor::new(wide), &cache).err(), Some(FontError::Corrupt));
 }

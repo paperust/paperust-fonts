@@ -324,9 +324,16 @@ impl<'a> EpdFont<'a> {
             for index in 0..self.tables.intervals().count {
                 source.read_at(self.tables.intervals().at(index), &mut record).ok()?;
                 let (first, last, id) = (u32_at(&record, 0), u32_at(&record, 4), u32_at(&record, 8));
+                // Only the code points with a glyph, and no more entries than glyphs: an interval
+                // of a damaged font may span every code point.
+                let glyphs = self.tables.glyphs().count;
+                let Some(room) = glyphs.checked_sub(id).and_then(|room| room.checked_sub(1)) else { continue };
+                let last = last.min(first.saturating_add(room));
                 for cp in first..=last {
-                    let glyph = id.checked_add(cp - first).filter(|id| *id < self.tables.glyphs().count);
-                    map.extend(glyph.map(|glyph| (cp, glyph)));
+                    if map.len() >= glyphs as usize {
+                        return Some(map);
+                    }
+                    map.push((cp, id + (cp - first)));
                 }
             }
             Some(map)
