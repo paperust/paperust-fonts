@@ -91,8 +91,8 @@ the same; the advance in sixteenths is the outline's at the size the bitmaps wer
 
 Forward compatibility: a reader skips sections of tags it does not know and reads the known
 prefix of `METR` and of each record (the record size says how long a record is), so a later
-writer can add sections, fields at the end of `METR` and fields at the end of records without a
-new version. A `KERN` of another cell size or format is ignored (the font has no kerning). A
+writer can add sections, fields at the end of `METR` and fields at the end of records (up to a
+record of 255 bytes, which this reader requires) without a new version. A `KERN` of another cell size or format is ignored (the font has no kerning). A
 change that older readers would misread changes the version in the header; readers refuse
 versions they do not know.
 
