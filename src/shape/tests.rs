@@ -3,30 +3,36 @@ use paperust_text::arabic;
 use super::*;
 use crate::write::{FontBuilder, GlyphData, KerningClasses};
 
-/// The code points of the test font: ASCII, a combining acute, Hebrew letters, Arabic letters
-/// with their forms and the Lam-Alef ligatures, Thai letters and marks, and the no-break space
-/// left out (a missing space).
-fn code_points() -> Vec<u32> {
+/// The code points of the test font: ASCII, a combining acute, Hebrew letters and the point
+/// qamats, Arabic letters, the fatha, their forms and the Lam-Alef ligatures (`forms`), Thai
+/// letters and marks, and the no-break space left out (a missing space).
+fn code_points(forms: bool) -> Vec<u32> {
     let mut cps: Vec<u32> = (0x20..0x7F).collect();
     cps.push(0x301);
+    cps.extend(0x5B8..=0x5B8);
     cps.extend(0x5D0..=0x5EA);
-    cps.extend([0x627, 0x628, 0x644, 0x645]);
+    cps.extend([0x627, 0x628, 0x644, 0x645, 0x64E]);
     cps.extend([0xE01, 0xE04, 0xE32, 0xE34, 0xE48]);
-    cps.extend(0xFE8D..=0xFE92);
-    cps.extend(0xFEDD..=0xFEE4);
-    cps.extend([0xFEFB, 0xFEFC]);
+    if forms {
+        cps.extend(0xFE8D..=0xFE92);
+        cps.extend(0xFEDD..=0xFEE4);
+        cps.extend([0xFEFB, 0xFEFC]);
+    }
     cps
 }
 
 /// A one-bit font of those code points, each glyph of its own width and fractional advance,
 /// marks of no advance, kerning between `A` and `V`, `T` and `.`.
 fn font_bytes() -> Vec<u8> {
-    let cps = code_points();
+    font_bytes_of(code_points(true))
+}
+
+fn font_bytes_of(cps: Vec<u32>) -> Vec<u8> {
     let glyphs = cps
         .iter()
         .enumerate()
         .map(|(index, &cp)| {
-            let mark = cp == 0x301 || (0xE34..=0xE4E).contains(&cp);
+            let mark = matches!(cp, 0x301 | 0x5B8 | 0x64E) || (0xE34..=0xE4E).contains(&cp);
             let advance = if mark { 0 } else { 96 + (index as u16 * 7) % 80 };
             let width = if mark { 3 } else { 3 + (index % 6) as u8 };
             let (kern_left, kern_right) = match cp {
@@ -184,12 +190,12 @@ fn right_to_left_runs_are_drawn_from_their_end() {
     assert_eq!(cps("(אב)", Dir::Rtl), [0x28, 0x5D1, 0x5D0, 0x29]);
     assert_eq!(cps("(אב)", Dir::Ltr), [0x28, 0x5D0, 0x5D1, 0x29]);
     assert_eq!(cps("ab\u{301}c", Dir::Rtl), [0x63, 0x62, 0x301, 0x61]);
-    // Arabic: the joining forms of `shape_text`, in its order.
-    for word in ["بلا", "لا", "مب", "ببب", "بَا"] {
+    // Arabic: the joining forms of `shape_text`, in its order; a haraka after its letter.
+    for word in ["بلا", "لا", "مب", "ببب"] {
         let forms = arabic::shape_text(word.as_bytes());
-        // A missing glyph is drawn as `?`, for the code point it stands for.
         assert_eq!(cps(word, Dir::Rtl), forms, "{word}");
     }
+    assert_eq!(cps("بَا", Dir::Rtl), [0xFE8E, 0xFE91, 0x64E]);
     // The mark is centred over its letter, which comes before it.
     let (glyphs, _) = placed(&shaper, &font, Run::new("ab\u{301}".as_bytes(), Dir::Rtl));
     let b = i32::from(font.glyph(u32::from('b')).unwrap().advance_x);
@@ -200,4 +206,49 @@ fn right_to_left_runs_are_drawn_from_their_end() {
     assert_eq!(glyphs.len(), long.chars().count());
     assert_eq!(glyphs[0].0, 0x5EA);
     assert_eq!(extent.advance, shaper.width(Run::new(long.as_bytes(), Dir::Ltr), &font));
+}
+
+/// Hebrew points and Arabic harakat are marks: no advance, centred over the letter before them
+/// in the text (drawn after it), measured as drawn, and the kerning goes on across them.
+#[test]
+fn points_and_harakat_are_marks_over_their_letter() {
+    let bytes = font_bytes();
+    let font = EpdFont::parse(&bytes).unwrap();
+    for spacing in SPACINGS {
+        let shaper = TextShaper { spacing, runs: true, advance_widths: true };
+        for (text, bare) in [("א\u{5B8}ב", "אב"), ("ب\u{64E}ب", "بب")] {
+            let run = Run::new(text.as_bytes(), Dir::Rtl);
+            let (glyphs, extent) = placed(&shaper, &font, run);
+            assert_eq!(extent.advance, shaper.width(run, &font), "{text}");
+            assert_eq!(extent.advance, shaper.width(Run::new(bare.as_bytes(), Dir::Rtl), &font), "{text}");
+            // From the end: the second letter, then the first with its mark over it.
+            let mark = glyphs.iter().position(|glyph| matches!(glyph.0, 0x5B8 | 0x64E)).unwrap();
+            assert_eq!(mark, 2, "{text}: {glyphs:?}");
+            let (base, point) = (glyphs[1], glyphs[2]);
+            let base_advance = i32::from(font.glyph(base.0).unwrap().advance_x);
+            let point_width = i32::from(font.glyph(point.0).unwrap().width);
+            assert_eq!(point.1, base.1 + base_advance / 2 - point_width / 2, "{text}");
+            assert_eq!(point.2, -1);
+        }
+        // A point between two letters that kern keeps their kerning.
+        let shaper = TextShaper { spacing, runs: true, advance_widths: true };
+        assert_eq!(
+            shaper.width(Run::ltr("A\u{5B8}V".as_bytes()), &font),
+            shaper.width(Run::ltr(b"AV"), &font),
+            "{spacing:?}"
+        );
+    }
+}
+
+/// A font without the presentation forms draws the Arabic letters themselves, unjoined.
+#[test]
+fn a_font_without_presentation_forms_draws_the_letters() {
+    let bytes = font_bytes_of(code_points(false));
+    let font = EpdFont::parse(&bytes).unwrap();
+    let shaper = TextShaper { spacing: Spacing::FINE, runs: true, advance_widths: true };
+    let run = Run::new("بلا".as_bytes(), Dir::Rtl);
+    let (glyphs, extent) = placed(&shaper, &font, run);
+    let cps: Vec<u32> = glyphs.iter().map(|glyph| glyph.0).collect();
+    assert_eq!(cps, [0x627, 0x644, 0x628]);
+    assert_eq!(extent.advance, shaper.width(run, &font));
 }

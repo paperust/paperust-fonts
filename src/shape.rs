@@ -14,9 +14,9 @@
 //! Thai text in clusters, other text left to right with combining marks over their base, and
 //! the width is the box of the ink from the origin (the sum of the advances for Arabic and Thai
 //! text). With `runs` on (version 4) a run has one direction, which the caller resolved
-//! ([`paperust_text::bidi`]): Arabic letters take their joining forms in logical order, a
+//! ([`paperust_text::bidi`]): Arabic letters take the joining forms the font has in logical order, a
 //! right-to-left run is drawn from its end with its brackets mirrored (a base letter keeps the
-//! combining marks after it), Thai text is drawn in clusters, and every glyph sits at the pixel
+//! marks after it: combining marks, harakat, Hebrew points), Thai text is drawn in clusters, and every glyph sits at the pixel
 //! nearest a pen that moves by the advances and the kerning of the [`Spacing`].
 
 use paperust_text::bidi::{self, Dir};
@@ -347,14 +347,20 @@ impl Pen<'_> {
         self.emit(lookup, GlyphPos { cp: positioned.codepoint, glyph, x, y });
     }
 
-    /// A code point in drawing order: a combining mark over its base, any other as a base.
+    /// A code point in drawing order: a mark over its base, any other as a base.
     fn next(&mut self, lookup: &mut dyn Lookup, cp: u32) {
-        if is_combining_mark(cp) {
+        if is_mark(cp) {
             self.mark(lookup, cp);
         } else {
             self.base(lookup, cp, 0);
         }
     }
+}
+
+/// A mark drawn over the base before it, without an advance: the combining marks, and the
+/// other non-spacing marks of bidi (the harakat of Arabic, the points of Hebrew).
+fn is_mark(cp: u32) -> bool {
+    is_combining_mark(cp) || bidi::class(cp) == bidi::BidiClass::NSM
 }
 
 /// Decodes `text` into a buffer of its code points, on the stack when they are few, and runs
@@ -418,7 +424,14 @@ fn shape_run(
         }
     } else {
         with_codepoints(run.text, |cps| {
-            let len = if scripts.arabic { arabic::join_in_place(cps, cps.len()) } else { cps.len() };
+            // Joined with the forms the font has: a letter whose forms it lacks stays itself.
+            let len = if scripts.arabic {
+                let count = cps.len();
+                let font = std::cell::RefCell::new(&mut *lookup);
+                arabic::join_in_place_with(cps, count, &|cp| font.borrow_mut().glyph(cp).is_some())
+            } else {
+                cps.len()
+            };
             let cps = &cps[..len];
             if run.dir == Dir::Ltr {
                 for &cp in cps {
@@ -426,15 +439,15 @@ fn shape_run(
                 }
                 return;
             }
-            // From the end, a base letter (mirrored) with the combining marks after it.
+            // From the end, a base letter (mirrored) with the marks after it.
             let mut end = cps.len();
             while end > 0 {
                 let mut start = end - 1;
-                while start > 0 && is_combining_mark(cps[start]) {
+                while start > 0 && is_mark(cps[start]) {
                     start -= 1;
                 }
                 let (base, marks) = (cps[start], &cps[start + 1..end]);
-                if is_combining_mark(base) {
+                if is_mark(base) {
                     pen.mark(lookup, base);
                 } else {
                     pen.base(lookup, bidi::mirror(base), 0);
