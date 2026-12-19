@@ -86,17 +86,58 @@ impl Records {
     }
 }
 
-/// The class kerning of version 2: a matrix of left by right classes.
+/// The class kerning of version 2: a matrix of left by right classes (format 0), or its rows
+/// with only the pairs that kern (format 1, sparse).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Kerning {
+    /// The cells (format 0) or the index of the rows (format 1).
     pub(crate) offset: u32,
     /// 1 or 2 bytes, signed.
     pub(crate) cell_size: NonZeroU8,
     pub(crate) left_classes: u16,
     pub(crate) right_classes: u16,
+    /// Format 1: `left_classes + 1` u16 starts of the rows in the pairs that follow them, then
+    /// the pairs, a u8 right class and a cell each, sorted by the right class in each row.
+    pub(crate) sparse: bool,
 }
 
 impl Kerning {
+    /// The kerning of two classes in sixteenths of a pixel, read with `read` (an offset in the
+    /// file and the bytes to fill); 0 for class 0, a class past the matrix, a pair that does not
+    /// kern or a failed read.
+    pub(crate) fn find(&self, left: u8, right: u8, read: &mut dyn FnMut(u64, &mut [u8]) -> Option<()>) -> i16 {
+        let size = usize::from(self.cell_size.get());
+        let mut cell = [0; 3];
+        if !self.sparse {
+            let Some(at) = self.cell(left, right) else { return 0 };
+            return read(at, &mut cell[..size]).map_or(0, |()| self.decode(&cell));
+        }
+        let (left, right_class) = (u16::from(left), right);
+        if left == 0 || right == 0 || left > self.left_classes || u16::from(right) > self.right_classes {
+            return 0;
+        }
+        let mut bounds = [0; 4];
+        let row = u64::from(self.offset) + u64::from(left - 1) * 2;
+        if read(row, &mut bounds).is_none() {
+            return 0;
+        }
+        let (mut low, mut high) = (u64::from(u16_at(&bounds, 0)), u64::from(u16_at(&bounds, 2)));
+        let pairs = u64::from(self.offset) + (u64::from(self.left_classes) + 1) * 2;
+        let entry = 1 + size as u64;
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if read(pairs + middle * entry, &mut cell[..1 + size]).is_none() {
+                return 0;
+            }
+            match cell[0].cmp(&right_class) {
+                std::cmp::Ordering::Equal => return self.decode(&cell[1..]),
+                std::cmp::Ordering::Less => low = middle + 1,
+                std::cmp::Ordering::Greater => high = middle,
+            }
+        }
+        0
+    }
+
     /// Where the cell of two classes is, `None` for class 0 (no kerning) or a class past the
     /// matrix.
     pub(crate) fn cell(&self, left: u8, right: u8) -> Option<u64> {
@@ -112,6 +153,7 @@ impl Kerning {
         if self.cell_size.get() == 1 { i16::from(cell[0] as i8) } else { i16_at(cell, 0) }
     }
 
+    /// The bytes of the dense matrix (format 0).
     pub(crate) fn bytes(&self) -> u64 {
         u64::from(self.left_classes) * u64::from(self.right_classes) * u64::from(self.cell_size.get())
     }
@@ -430,16 +472,17 @@ fn array(source: &mut dyn ReadAt, (offset, length): (u64, u64), size: u32) -> Re
     records(offset + u64::from(ARRAY_HEADER_SIZE), u64::from(u32_at(&header, 4)), record_size, offset + length)
 }
 
-/// The kerning matrix; `None` for a cell size this reader does not know (a later format),
-/// which leaves the font without kerning.
+/// The kerning of a font; `None` for a cell size or a format this reader does not know (a
+/// later format), which leaves the font without kerning. The index of a sparse matrix is read
+/// and checked whole (at most 512 bytes): its rows in order, its pairs inside the section.
 fn kerning_matrix(source: &mut dyn ReadAt, (offset, length): (u64, u64)) -> Result<Option<Kerning>, FontError> {
     if length < u64::from(KERNING_HEADER_SIZE) {
         return Err(FontError::Corrupt);
     }
     let mut header = [0; KERNING_HEADER_SIZE as usize];
     source.read_at(offset, &mut header)?;
-    let cell_size = u16_at(&header, 0);
-    if u16_at(&header, 2) != 0 || !matches!(cell_size, 1 | 2) {
+    let (cell_size, format) = (u16_at(&header, 0), u16_at(&header, 2));
+    if !matches!(format, 0 | 1) || !matches!(cell_size, 1 | 2) {
         return Ok(None);
     }
     let kerning = Kerning {
@@ -447,8 +490,29 @@ fn kerning_matrix(source: &mut dyn ReadAt, (offset, length): (u64, u64)) -> Resu
         cell_size: NonZeroU8::new(cell_size as u8).ok_or(FontError::Corrupt)?,
         left_classes: u16_at(&header, 4),
         right_classes: u16_at(&header, 6),
+        sparse: format == 1,
     };
-    if u64::from(KERNING_HEADER_SIZE) + kerning.bytes() > length {
+    let body = length - u64::from(KERNING_HEADER_SIZE);
+    if !kerning.sparse {
+        if kerning.bytes() > body {
+            return Err(FontError::Corrupt);
+        }
+        return Ok(Some(kerning));
+    }
+    if kerning.left_classes > 255 || kerning.right_classes > 255 {
+        return Err(FontError::Corrupt);
+    }
+    let index_bytes = (usize::from(kerning.left_classes) + 1) * 2;
+    if index_bytes as u64 > body {
+        return Err(FontError::Corrupt);
+    }
+    let mut index = [0; 512];
+    source.read_at(u64::from(kerning.offset), &mut index[..index_bytes])?;
+    let starts = || (0..=usize::from(kerning.left_classes)).map(|row| u16_at(&index, row * 2));
+    let ordered = starts().zip(starts().skip(1)).all(|(start, end)| start <= end);
+    let pairs = u64::from(u16_at(&index, usize::from(kerning.left_classes) * 2));
+    let first = u64::from(u16_at(&index, 0));
+    if !ordered || first != 0 || index_bytes as u64 + pairs * (1 + u64::from(cell_size)) > body {
         return Err(FontError::Corrupt);
     }
     Ok(Some(kerning))

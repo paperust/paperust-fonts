@@ -229,13 +229,55 @@ fn version_2_files_of_later_writers_are_read() {
         if &unknown[at..at + 4] == b"KERN" {
             // A kerning format of a later writer leaves the font without kerning.
             let offset = u32::from_le_bytes(unknown[at + 4..at + 8].try_into().unwrap()) as usize;
-            unknown[offset + 2] = 1;
+            unknown[offset + 2] = 2;
         }
     }
     let font = EpdFont::parse(&unknown).unwrap();
     assert_eq!(font.name(names::FAMILY), None);
     assert!(!font.has_kerning());
     assert_eq!(font.glyph(0x21).unwrap().advance, builder.glyphs[1].advance);
+}
+
+/// Sparse kerning rows (format 1) read as the matrix they stand for, from memory and through
+/// the cache, and a writer picks them only when they are smaller.
+#[test]
+fn sparse_kerning_reads_as_the_matrix() {
+    let mut builder = generated(10);
+    let (left, right) = (40u16, 30u16);
+    let mut cells = vec![0i16; usize::from(left) * usize::from(right)];
+    for (index, cell) in cells.iter_mut().enumerate().filter(|(index, _)| index % 37 == 3) {
+        *cell = if index % 2 == 0 { -(index as i16) } else { 300 + index as i16 };
+    }
+    builder.kerning = Some(KerningClasses { left_classes: left, right_classes: right, cells: cells.clone() });
+    for glyph in builder.glyphs.iter_mut() {
+        glyph.kern_left = 0;
+        glyph.kern_right = 0;
+    }
+    let bytes = builder.to_bytes().unwrap();
+    let font = EpdFont::parse(&bytes).unwrap();
+    assert!(font.tables.kerning.unwrap().sparse);
+    assert!(bytes.len() < 1000 + cells.len() * 2, "the sparse rows are smaller than the matrix");
+    let classes = font.kerning_classes().unwrap();
+    assert_eq!(classes.cells, cells);
+    let cache = GlyphCache::new(64 * 1024);
+    let opened = EpdFont::open(Cursor::new(bytes.clone()), &cache).unwrap();
+    assert_eq!(opened.kerning_classes().unwrap().cells, cells);
+    let glyph = |l: u8, r: u8| Glyph { kern_left: l, kern_right: r, ..font.glyph(0x21).unwrap() };
+    for l in 0..=left as u8 + 1 {
+        for r in 0..=right as u8 + 1 {
+            let expected = if l == 0 || r == 0 || u16::from(l) > left || u16::from(r) > right {
+                0
+            } else {
+                i32::from(cells[usize::from(l - 1) * usize::from(right) + usize::from(r - 1)])
+            };
+            assert_eq!(font.kerning(&glyph(l, 0), &glyph(0, r)), expected, "{l} {r}");
+            assert_eq!(opened.kerning(&glyph(l, 0), &glyph(0, r)), expected, "{l} {r}");
+        }
+    }
+    // A full matrix stays a matrix.
+    builder.kerning = Some(KerningClasses { left_classes: 2, right_classes: 2, cells: vec![1, 2, 3, 4] });
+    let bytes = builder.to_bytes().unwrap();
+    assert!(!EpdFont::parse(&bytes).unwrap().tables.kerning.unwrap().sparse);
 }
 
 #[test]
