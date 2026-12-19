@@ -38,6 +38,8 @@ pub(crate) const KERNING_HEADER_SIZE: u32 = 8;
 /// The header of `NAME` (count, reserved) and its entries (id, length, offset).
 pub(crate) const NAMES_HEADER_SIZE: u32 = 4;
 pub(crate) const NAME_ENTRY_SIZE: u32 = 8;
+/// The tallest line a font may have: the height of the largest screen, about.
+pub(crate) const MAX_LINE_HEIGHT: u16 = 1024;
 /// Advances and kerning of version 2 are in sixteenths of a pixel.
 pub(crate) const UNITS_PER_PIXEL: u16 = 16;
 
@@ -190,6 +192,9 @@ impl Tables {
         }
         let mut metrics = [0; V1_METRICS_SIZE];
         source.read_at(HEADER_SIZE as u64, &mut metrics)?;
+        if metrics[0] == 0 {
+            return Err(FontError::Corrupt);
+        }
         let intervals_at = (HEADER_SIZE + V1_METRICS_SIZE) as u64;
         let intervals = records(intervals_at, u64::from(u32_at(&metrics, 6)), V1_INTERVAL_SIZE, len)?;
         let glyphs = records(intervals.at(intervals.count), u64::from(u32_at(&metrics, 10)), V1_GLYPH_SIZE, len)?;
@@ -252,7 +257,8 @@ impl Tables {
         }
         let mut fields = [0; METRICS_SIZE as usize];
         source.read_at(metrics.0, &mut fields)?;
-        if u16_at(&fields, 6) != UNITS_PER_PIXEL {
+        let line_height = u16_at(&fields, 0);
+        if u16_at(&fields, 6) != UNITS_PER_PIXEL || line_height == 0 || line_height > MAX_LINE_HEIGHT {
             return Err(FontError::Corrupt);
         }
         let intervals = array(source, cmap, INTERVAL_SIZE)?;
@@ -264,7 +270,7 @@ impl Tables {
         Ok(Self {
             version: V2,
             two_bit,
-            line_height: u16_at(&fields, 0),
+            line_height,
             ascender: i16_at(&fields, 2),
             descender: i16_at(&fields, 4),
             intervals_at: (intervals.offset, intervals.count),

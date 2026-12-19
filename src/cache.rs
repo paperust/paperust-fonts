@@ -17,7 +17,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::epdfont::{FontError, Glyph, Lookup};
-use crate::format::{self, ReadAt, Tables, u32_at};
+use crate::format::{ReadAt, Tables, u32_at};
 
 /// A file a font is read from in place. Any `Read + Seek` that can be sent between threads is
 /// one, such as `std::fs::File`.
@@ -44,11 +44,16 @@ impl<T: Read + Seek + Send> FontFile for T {
 pub const MAX_INTERVAL_BYTES: usize = 4096;
 /// The smallest budget a cache takes.
 pub const MIN_CACHE_BYTES: usize = 4096;
-/// The share of the budget for the glyph slots (one in four bytes) and for the kerning cells
-/// (one in sixteen); the ring of bitmaps has the rest.
-const SLOT_SHARE: usize = 4;
+/// The share of the budget for the glyph slots (one in two bytes: 227 slots of 32 bytes in 16
+/// KiB, the glyphs of a page in two faces of Latin and Cyrillic) and for the kerning cells (one
+/// in sixteen); the ring of bitmaps has the rest.
+const SLOT_SHARE: usize = 2;
 const KERNING_SHARE: usize = 16;
 const NONE: u16 = u16::MAX;
+/// The faces a cache takes, so that a slot keeps its face in a byte.
+const MAX_FACES: usize = 255;
+/// A slot without a bitmap in the ring.
+const NO_BITMAP: u32 = u32::MAX;
 
 /// Counts of the cache's work since it was made or its counts were reset.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -110,7 +115,7 @@ impl GlyphCache {
 
     pub(crate) fn open(&self, mut file: Box<dyn FontFile>) -> Result<(FileFace, Tables), FontError> {
         let mut cache = self.lock();
-        if cache.faces.len() >= usize::from(NONE) {
+        if cache.faces.len() >= MAX_FACES {
             return Err(FontError::Corrupt);
         }
         let stats = &mut cache.stats;
@@ -124,28 +129,37 @@ impl GlyphCache {
     }
 }
 
-/// The intervals of a face in memory, checked as a font in memory is; `None` when they would
-/// take more than [`MAX_INTERVAL_BYTES`].
+/// Reads and checks the intervals of a face, sorted, disjoint and inside the glyph table; they are kept when they take at most [`MAX_INTERVAL_BYTES`], otherwise
+/// searched in the file later, as checked here. Read in pieces of up to 768 bytes.
 fn load_intervals(source: &mut dyn ReadAt, tables: &Tables) -> Result<Option<Vec<[u32; 3]>>, FontError> {
-    let count = tables.intervals().count as usize;
-    if count.saturating_mul(12) > MAX_INTERVAL_BYTES {
-        return Ok(None);
-    }
-    let mut intervals = Vec::with_capacity(count);
-    let mut record = [0; format::INTERVAL_SIZE as usize];
+    let records = tables.intervals();
+    let keep = (records.count as usize).saturating_mul(12) <= MAX_INTERVAL_BYTES;
+    let mut intervals = Vec::with_capacity(if keep { records.count as usize } else { 0 });
+    let size = usize::from(records.size);
+    let mut piece = [0; 768];
+    // A record is at most 255 bytes, so a piece holds at least three.
+    let per_piece = (piece.len() / size) as u32;
     let mut previous_last = None;
-    for index in 0..tables.intervals().count {
-        source.read_at(tables.intervals().at(index), &mut record)?;
-        let (first, last, id) = (u32_at(&record, 0), u32_at(&record, 4), u32_at(&record, 8));
-        let sorted = first <= last && previous_last.is_none_or(|previous| first > previous);
-        let end = u64::from(id) + u64::from(last - first.min(last)) + 1;
-        if !sorted || end > u64::from(tables.glyphs().count) {
-            return Err(FontError::Corrupt);
+    let mut index = 0;
+    while index < records.count {
+        let count = per_piece.min(records.count - index);
+        let bytes = &mut piece[..count as usize * size];
+        source.read_at(records.at(index), bytes)?;
+        for record in bytes.chunks_exact(size) {
+            let (first, last, id) = (u32_at(record, 0), u32_at(record, 4), u32_at(record, 8));
+            let sorted = first <= last && previous_last.is_none_or(|previous| first > previous);
+            let end = u64::from(id) + u64::from(last - first.min(last)) + 1;
+            if !sorted || end > u64::from(tables.glyphs().count) {
+                return Err(FontError::Corrupt);
+            }
+            previous_last = Some(last);
+            if keep {
+                intervals.push([first, last, id]);
+            }
         }
-        previous_last = Some(last);
-        intervals.push([first, last, id]);
+        index += count;
     }
-    Ok(Some(intervals))
+    Ok(keep.then_some(intervals))
 }
 
 /// Reads of a face's file, counted.
@@ -183,7 +197,7 @@ impl FileFace {
 
     pub(crate) fn glyph_by_id(&self, id: u32) -> Option<Glyph> {
         let mut cache = self.cache.lock();
-        cache.slot(self.face, id).and_then(|slot| cache.slots[usize::from(slot)].glyph)
+        cache.slot(self.face, id).and_then(|slot| cache.slots[usize::from(slot)].glyph())
     }
 
     pub(crate) fn failed(&self) -> bool {
@@ -232,21 +246,50 @@ struct Face {
     failed: bool,
 }
 
-/// The metrics of a glyph of a face, and where its bitmap is in the ring.
+/// The metrics of a glyph of a face, and where its bitmap is in the ring: 32 bytes.
 #[derive(Clone, Copy)]
 struct Slot {
-    face: u16,
-    id: u32,
-    /// `None` for a glyph whose record is damaged.
-    glyph: Option<Glyph>,
-    /// Where the bitmap starts in the ring, counted from the ring's first byte ever written;
-    /// `u64::MAX` for none.
-    bitmap_at: u64,
+    /// The glyph; only its identifier when `damaged`.
+    glyph: Glyph,
+    /// The low 32 bits of where the bitmap starts in the ring, counted from the ring's first
+    /// byte ever written ([`Cache::start_of`]); [`NO_BITMAP`] for none.
+    bitmap_at: u32,
     /// The neighbours in the order of use (`prev` toward the most recent) and the next slot
     /// with the same hash.
     prev: u16,
     next: u16,
     chain: u16,
+    face: u8,
+    /// The glyph's record is damaged: the font has no such glyph.
+    damaged: bool,
+}
+
+impl Slot {
+    fn new(face: u16, id: u32, glyph: Option<Glyph>, chain: u16) -> Self {
+        let damaged = glyph.is_none();
+        let glyph = glyph.unwrap_or(Glyph {
+            id,
+            width: 0,
+            height: 0,
+            advance_x: 0,
+            advance: 0,
+            left: 0,
+            top: 0,
+            kern_left: 0,
+            kern_right: 0,
+            data_offset: 0,
+        });
+        // A face is below MAX_FACES (`GlyphCache::open`).
+        Self { glyph, bitmap_at: NO_BITMAP, prev: NONE, next: NONE, chain, face: face as u8, damaged }
+    }
+
+    fn glyph(&self) -> Option<Glyph> {
+        (!self.damaged).then_some(self.glyph)
+    }
+
+    fn is(&self, face: u16, id: u32) -> bool {
+        u16::from(self.face) == face && self.glyph.id == id
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -329,7 +372,7 @@ impl Cache {
         let mut index = self.buckets[self.bucket(face, id)];
         while index != NONE {
             let slot = &self.slots[usize::from(index)];
-            if slot.face == face && slot.id == id {
+            if slot.is(face, id) {
                 return Some(index);
             }
             index = slot.chain;
@@ -372,13 +415,13 @@ impl Cache {
     /// its hash chain.
     fn take_slot(&mut self, face: u16, id: u32, glyph: Option<Glyph>) -> u16 {
         let index = if self.slots.len() < self.capacity {
-            self.slots.push(Slot { face, id, glyph, bitmap_at: u64::MAX, prev: NONE, next: NONE, chain: NONE });
+            self.slots.push(Slot::new(face, id, glyph, NONE));
             (self.slots.len() - 1) as u16
         } else {
             let index = self.oldest;
             self.unlink(index);
-            let Slot { face: old_face, id: old_id, chain, .. } = self.slots[usize::from(index)];
-            let bucket = self.bucket(old_face, old_id);
+            let old = self.slots[usize::from(index)];
+            let (bucket, chain) = (self.bucket(u16::from(old.face), old.glyph.id), old.chain);
             if self.buckets[bucket] == index {
                 self.buckets[bucket] = chain;
             } else {
@@ -396,7 +439,7 @@ impl Cache {
         };
         let bucket = self.bucket(face, id);
         let chain = self.buckets[bucket];
-        self.slots[usize::from(index)] = Slot { face, id, glyph, bitmap_at: u64::MAX, prev: NONE, next: NONE, chain };
+        self.slots[usize::from(index)] = Slot::new(face, id, glyph, chain);
         self.buckets[bucket] = index;
         self.push_newest(index);
         index
@@ -451,11 +494,32 @@ impl Cache {
         }
         let start = self.head;
         self.head += len as u64;
+        if start >> 31 != self.head >> 31 {
+            self.forget_old_bitmaps();
+        }
         start
     }
 
+    /// Where the bitmap of a slot starts, from the low 32 bits it keeps: right as long as it is
+    /// less than 4 GiB behind the head, which [`Cache::forget_old_bitmaps`] makes sure of.
+    fn start_of(&self, at: u32) -> Option<u64> {
+        (at != NO_BITMAP).then(|| self.head - u64::from((self.head as u32).wrapping_sub(at)))
+    }
+
+    /// Marks the bitmaps that are no longer in the ring as gone, each time the head passes 2^31
+    /// bytes: a bitmap is then at most a ring and 2^31 bytes behind it, and its 32 bits do not
+    /// wrap around.
+    fn forget_old_bitmaps(&mut self) {
+        for index in 0..self.slots.len() {
+            let start = self.start_of(self.slots[index].bitmap_at);
+            if start.is_some_and(|start| !self.intact(start)) {
+                self.slots[index].bitmap_at = NO_BITMAP;
+            }
+        }
+    }
+
     fn intact(&self, start: u64) -> bool {
-        start != u64::MAX && self.head <= start + self.ring.len() as u64
+        self.head <= start + self.ring.len() as u64
     }
 
     /// The bitmap of the glyph in a slot: from the ring, or read into it.
@@ -476,8 +540,8 @@ impl Cache {
             self.oversize = bytes;
             return Some(&self.oversize);
         }
-        let start = self.slots[usize::from(index)].bitmap_at;
-        if self.intact(start) {
+        let start = self.start_of(self.slots[usize::from(index)].bitmap_at);
+        if let Some(start) = start.filter(|start| self.intact(*start)) {
             self.stats.bitmap_hits += 1;
             if self.head - start > size / 2 {
                 // Old: copied to the head, unless the copy would overwrite it.
@@ -485,7 +549,7 @@ impl Cache {
                 if new + len as u64 <= start + size {
                     let from = (start % size) as usize;
                     self.ring.copy_within(from..from + len, (new % size) as usize);
-                    self.slots[usize::from(index)].bitmap_at = new;
+                    self.slots[usize::from(index)].bitmap_at = new as u32;
                     let at = (new % size) as usize;
                     return Some(&self.ring[at..at + len]);
                 }
@@ -505,7 +569,7 @@ impl Cache {
         let start = self.allocate(len);
         let at = (start % size) as usize;
         // Marked absent until it is read: a failed read leaves no bitmap.
-        self.slots[usize::from(index)].bitmap_at = u64::MAX;
+        self.slots[usize::from(index)].bitmap_at = NO_BITMAP;
         let Cache { faces, stats, ring, .. } = self;
         let entry = &mut faces[usize::from(face)];
         if entry.failed {
@@ -513,7 +577,7 @@ impl Cache {
         }
         let mut source = Failing { inner: Source { file: &mut *entry.file, stats }, failed: &mut entry.failed };
         source.read_at(offset, &mut ring[at..at + len]).ok()?;
-        self.slots[usize::from(index)].bitmap_at = start;
+        self.slots[usize::from(index)].bitmap_at = start as u32;
         Some(&self.ring[at..at + len])
     }
 
@@ -547,7 +611,7 @@ impl Lookup for Locked<'_> {
     fn glyph(&mut self, cp: u32) -> Option<Glyph> {
         let id = self.cache.find(self.face, cp)?;
         let index = self.cache.slot(self.face, id)?;
-        self.cache.slots[usize::from(index)].glyph
+        self.cache.slots[usize::from(index)].glyph()
     }
 
     fn kerning(&mut self, left: &Glyph, right: &Glyph) -> i16 {
@@ -560,9 +624,43 @@ impl Lookup for Locked<'_> {
             None => self.cache.slot(self.face, glyph.id)?,
         };
         // The slot's glyph is the font's: a glyph made up by the caller is not read.
-        if self.cache.slots[usize::from(index)].glyph != Some(*glyph) {
+        if self.cache.slots[usize::from(index)].glyph() != Some(*glyph) {
             return None;
         }
         self.cache.bitmap(self.face, index, glyph)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page of Latin and Cyrillic in a regular and a bold face uses about 200 glyphs: a cache
+    /// of 16 KiB (the C3's) keeps them all.
+    #[test]
+    fn slots_are_small_and_many() {
+        assert_eq!(std::mem::size_of::<Slot>(), 32);
+        assert!(Cache::new(16 * 1024).capacity >= 200, "{}", Cache::new(16 * 1024).capacity);
+    }
+
+    /// The 32 bits a slot keeps of a bitmap's place in the ring are read back right across the
+    /// wrap of 2^32 bytes, and a bitmap the ring left is forgotten before they could repeat.
+    #[test]
+    fn bitmap_places_survive_the_wrap() {
+        let mut cache = Cache::new(MIN_CACHE_BYTES);
+        cache.slots.push(Slot::new(0, 1, None, NONE));
+        cache.slots.push(Slot::new(0, 2, None, NONE));
+        cache.head = (1 << 32) - 100;
+        let start = cache.allocate(10);
+        cache.slots[0].bitmap_at = start as u32;
+        cache.slots[1].bitmap_at = (start - 2 * cache.ring.len() as u64) as u32;
+        cache.allocate(200);
+        assert_eq!(cache.start_of(cache.slots[0].bitmap_at), Some(start));
+        assert!(cache.intact(start));
+        // Past 2^31 more bytes the slot whose bitmap is gone is cleared.
+        cache.head = (3 << 31) - 1;
+        cache.allocate(2);
+        assert_eq!(cache.slots[1].bitmap_at, NO_BITMAP);
+        assert_eq!(cache.slots[0].bitmap_at, NO_BITMAP);
     }
 }
