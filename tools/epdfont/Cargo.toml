@@ -1,0 +1,17 @@
+[package]
+name = "epdfont"
+description = "Converts and inspects .epdfont files: writes version 2 with advances in 1/16 px and kerning from the outline font"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+# A tool of this repository: not published.
+publish = false
+
+[dependencies]
+paperust-fonts = { path = "../.." }
+ttf-parser = { version = "0.25", default-features = false, features = ["std", "opentype-layout"] }
+
+[lints]
+workspace = true

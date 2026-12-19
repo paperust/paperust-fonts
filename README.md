@@ -12,7 +12,7 @@ glyph as they are needed, through a glyph cache of a fixed budget.
 [paperust-app](https://github.com/paperust/paperust/tree/main/crates/paperust-app) choose fonts and styles and load the
 families from the card, and
 [paperust-builtin-fonts](https://github.com/paperust/paperust/tree/main/crates/paperust-builtin-fonts)
-holds the faces built into the firmware.
+holds the faces built into the firmware. The converter `tools/epdfont` writes version 2.
 
 ## Features
 
@@ -96,6 +96,29 @@ new version. A `KERN` of another cell size or format is ignored (the font has no
 change that older readers would misread changes the version in the header; readers refuse
 versions they do not know.
 
+## The converter
+
+`tools/epdfont` (a binary of this workspace, not published) converts a font of version 1 or 2
+to version 2 and shows what a file holds:
+
+```sh
+cargo run --release -p epdfont -- info regular.epdfont
+cargo run --release -p epdfont -- convert old.epdfont new.epdfont
+cargo run --release -p epdfont -- convert old.epdfont new.epdfont --outline Roboto-Regular.ttf
+```
+
+Without `--outline` the glyphs, bitmaps and whole advances stay as they are and there is no
+kerning, so text measures exactly as with the old file. With the outline font (TrueType or
+OpenType) the bitmaps were made from, each glyph the outlines have gets its advance in
+sixteenths of a pixel and the kerning of the font's `kern` feature (GPOS pair adjustments, or the
+legacy `kern` table), at the pixel size of the bitmaps: `--size PX`, or by default the size at
+which the most rounded outline advances equal the whole advances of the bitmaps (the built-in
+reader faces match at 25, 29, 33 and 38 px in 917 to 923 of their 926 Latin, Greek and Cyrillic
+glyphs). The kerning pairs become left and right classes (the distinct rows and columns of the
+pair matrix, at most 255 of each); `--no-kerning` leaves them out. The family, style, source and
+copyright are taken from the outline font (`--family` and `--style` replace them). The written
+file is read back before it is saved.
+
 ## Limits and security
 
 - `EpdFont::parse` and `EpdFont::from_shared` validate a font before any lookup: the header size,
@@ -153,7 +176,7 @@ if family.read_failed() {
 All tools come from the Nix dev shell (`flake.nix`).
 
 ```sh
-nix develop -c just check   # cargo fmt --check, clippy -D warnings, tests
+nix develop -c just check   # cargo fmt --check, clippy -D warnings, tests (the library and the converter)
 nix develop -c just test    # tests only
 ```
 
@@ -179,7 +202,7 @@ The tests build small fonts in memory (a font of version 1 by hand, and generate
 version 2 with `FontBuilder`) and parse, convert, measure, place and reject damaged copies of
 them, read them from memory and in place through caches of several budgets with the same
 results, check that the cache keeps the glyphs of a page drawn again and again, and remove the
-"card" under a font read in place. There are no
+"card" under a font read in place; the converter's tests check its kerning classes. There are no
 files of test data. The metrics of real faces are checked where the faces live: the
 built-in fonts in
 [paperust-builtin-fonts](https://github.com/paperust/paperust/tree/main/crates/paperust-builtin-fonts),
@@ -195,6 +218,9 @@ exported them from PapyriX, are in its history.
 
 - [paperust-text](https://github.com/paperust/paperust-text) (normal dependency): UTF-8 decoding,
   combining marks, Arabic and Thai shaping for measuring.
+
+The converter depends on [ttf-parser](https://crates.io/crates/ttf-parser) for the outline
+fonts; the library depends on nothing else.
 
 Used by [paperust-layout](https://github.com/paperust/paperust-layout),
 [paperust-gfx](https://github.com/paperust/paperust/tree/main/crates/paperust-gfx),
