@@ -124,23 +124,19 @@ fn convert(input: &str, output: &str, args: &[String]) -> Result<(), String> {
         let file = std::path::Path::new(path).file_name().map_or(path.clone(), |name| name.to_string_lossy().into());
         let version = face_name(&face, ttf_parser::name_id::VERSION).unwrap_or_default();
         names.insert(names::SOURCE, format!("{file} {version} at {:.3} px", report.size).replace("  ", " "));
-        for (id, name_id) in [
-            (names::FAMILY, ttf_parser::name_id::FAMILY),
-            (names::STYLE, ttf_parser::name_id::SUBFAMILY),
-        ] {
+        for (id, name_id) in
+            [(names::FAMILY, ttf_parser::name_id::FAMILY), (names::STYLE, ttf_parser::name_id::SUBFAMILY)]
+        {
             if let Some(name) = face_name(&face, name_id) {
                 names.insert(id, name);
             }
         }
         // The copyright, the license and where it is, as the license asks to keep them.
-        let license = [
-            ttf_parser::name_id::COPYRIGHT_NOTICE,
-            ttf_parser::name_id::LICENSE,
-            ttf_parser::name_id::LICENSE_URL,
-        ]
-        .into_iter()
-        .filter_map(|name_id| face_name(&face, name_id))
-        .collect::<Vec<_>>();
+        let license =
+            [ttf_parser::name_id::COPYRIGHT_NOTICE, ttf_parser::name_id::LICENSE, ttf_parser::name_id::LICENSE_URL]
+                .into_iter()
+                .filter_map(|name_id| face_name(&face, name_id))
+                .collect::<Vec<_>>();
         if !license.is_empty() {
             names.insert(names::LICENSE, license.join("\n"));
         }
