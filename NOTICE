@@ -30,3 +30,9 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+This repository holds no font data: its tests make their fonts. The converter (tools/epdfont)
+keeps the copyright and the license of the outline font it reads in the names of the file it
+writes (name 4), as the licenses of fonts such as the SIL Open Font License ask; the licenses of
+the built-in fonts of the firmware are in the NOTICE and the LICENSES folder of
+crates/paperust-builtin-fonts of the paperust repository.

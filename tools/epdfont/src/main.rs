@@ -3,7 +3,7 @@
 //! ```text
 //! epdfont info FILE
 //! epdfont convert IN OUT [--outline FONT.ttf] [--size PX|auto] [--no-kerning]
-//!                        [--family NAME] [--style NAME]
+//!                        [--family NAME] [--style NAME] [--license TEXT]
 //! ```
 //!
 //! `convert` reads a font of version 1 or 2 and writes it as version 2 with the same bitmaps.
@@ -11,8 +11,11 @@
 //! as before. With the outline font the bitmaps were made from, every glyph it has gets its
 //! advance in sixteenths of a pixel and the kerning of the font's `kern` feature (GPOS pair
 //! adjustments, or the legacy `kern` table) as classes, at the pixel size the bitmaps were made
-//! at: given, or found (`auto`, the default) as the size at which the most rounded advances of
-//! the outlines equal the whole advances of the bitmaps.
+//! at: given, or found (`auto`, the default) as the roundest size, in steps of 1/64 px, of the
+//! longest run of sizes at which the most rounded outline advances equal the whole advances of
+//! the bitmaps. The kern lookups of every script are merged: a face has one kerning. The
+//! license (name 4) is the outline font's copyright with its license description and URL, or
+//! `--license`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::ExitCode;
@@ -23,7 +26,7 @@ use ttf_parser::{Face, GlyphId, Tag};
 
 const USAGE: &str = "usage:
   epdfont info FILE
-  epdfont convert IN OUT [--outline FONT.ttf] [--size PX|auto] [--no-kerning] [--family NAME] [--style NAME]";
+  epdfont convert IN OUT [--outline FONT.ttf] [--size PX|auto] [--no-kerning] [--family NAME] [--style NAME] [--license TEXT]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -80,10 +83,11 @@ struct Options {
     kerning: bool,
     family: Option<String>,
     style: Option<String>,
+    license: Option<String>,
 }
 
 fn options(args: &[String]) -> Result<Options, String> {
-    let mut options = Options { outline: None, size: None, kerning: true, family: None, style: None };
+    let mut options = Options { outline: None, size: None, kerning: true, family: None, style: None, license: None };
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let mut value = || args.next().cloned().ok_or_else(|| format!("{arg} needs a value\n{USAGE}"));
@@ -99,6 +103,7 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--no-kerning" => options.kerning = false,
             "--family" => options.family = Some(value()?),
             "--style" => options.style = Some(value()?),
+            "--license" => options.license = Some(value()?),
             other => return Err(format!("unknown option {other}\n{USAGE}")),
         }
     }
@@ -122,11 +127,22 @@ fn convert(input: &str, output: &str, args: &[String]) -> Result<(), String> {
         for (id, name_id) in [
             (names::FAMILY, ttf_parser::name_id::FAMILY),
             (names::STYLE, ttf_parser::name_id::SUBFAMILY),
-            (names::LICENSE, ttf_parser::name_id::COPYRIGHT_NOTICE),
         ] {
             if let Some(name) = face_name(&face, name_id) {
                 names.insert(id, name);
             }
+        }
+        // The copyright, the license and where it is, as the license asks to keep them.
+        let license = [
+            ttf_parser::name_id::COPYRIGHT_NOTICE,
+            ttf_parser::name_id::LICENSE,
+            ttf_parser::name_id::LICENSE_URL,
+        ]
+        .into_iter()
+        .filter_map(|name_id| face_name(&face, name_id))
+        .collect::<Vec<_>>();
+        if !license.is_empty() {
+            names.insert(names::LICENSE, license.join("\n"));
         }
     }
     if let Some(family) = options.family {
@@ -134,6 +150,9 @@ fn convert(input: &str, output: &str, args: &[String]) -> Result<(), String> {
     }
     if let Some(style) = options.style {
         names.insert(names::STYLE, style);
+    }
+    if let Some(license) = options.license {
+        names.insert(names::LICENSE, license);
     }
     names.insert(names::CONVERTER, format!("epdfont {}", env!("CARGO_PKG_VERSION")));
     builder.names = names.into_iter().collect();
