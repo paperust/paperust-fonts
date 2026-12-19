@@ -118,8 +118,10 @@ roundest size, in steps of 1/64 px, of the longest run of sizes at which the mos
 outline advances equal the whole advances of the bitmaps (the built-in
 reader faces match at 25, 29, 33 and 38 px in 917 to 923 of their 926 Latin, Greek and Cyrillic
 glyphs). The kerning pairs become left and right classes (the distinct rows and columns of the
-pair matrix, at most 255 of each); `--no-kerning` leaves them out. The family, style, source and
-copyright are taken from the outline font (`--family` and `--style` replace them). The written
+pair matrix, at most 255 of each); `--no-kerning` leaves them out. The family, style and source
+are taken from the outline font, and as the license (name 4) its copyright, license description
+and license URL, which licenses such as the SIL Open Font License ask to keep with the font
+(`--family`, `--style` and `--license` replace them). The written
 file is read back before it is saved.
 
 ## Limits and security
