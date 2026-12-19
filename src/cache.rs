@@ -127,19 +127,19 @@ impl GlyphCache {
 /// The intervals of a face in memory, checked as a font in memory is; `None` when they would
 /// take more than [`MAX_INTERVAL_BYTES`].
 fn load_intervals(source: &mut dyn ReadAt, tables: &Tables) -> Result<Option<Vec<[u32; 3]>>, FontError> {
-    let count = tables.intervals.count as usize;
+    let count = tables.intervals().count as usize;
     if count.saturating_mul(12) > MAX_INTERVAL_BYTES {
         return Ok(None);
     }
     let mut intervals = Vec::with_capacity(count);
     let mut record = [0; format::INTERVAL_SIZE as usize];
     let mut previous_last = None;
-    for index in 0..tables.intervals.count {
-        source.read_at(tables.intervals.at(index), &mut record)?;
+    for index in 0..tables.intervals().count {
+        source.read_at(tables.intervals().at(index), &mut record)?;
         let (first, last, id) = (u32_at(&record, 0), u32_at(&record, 4), u32_at(&record, 8));
         let sorted = first <= last && previous_last.is_none_or(|previous| first > previous);
         let end = u64::from(id) + u64::from(last - first.min(last)) + 1;
-        if !sorted || end > u64::from(tables.glyphs.count) {
+        if !sorted || end > u64::from(tables.glyphs().count) {
             return Err(FontError::Corrupt);
         }
         previous_last = Some(last);
@@ -421,7 +421,7 @@ impl Cache {
             self.touch(index);
             return Some(index);
         }
-        if id >= self.faces[usize::from(face)].tables.glyphs.count {
+        if id >= self.faces[usize::from(face)].tables.glyphs().count {
             return None;
         }
         self.stats.glyph_misses += 1;
@@ -435,7 +435,7 @@ impl Cache {
             Some(intervals) => {
                 let index = intervals.partition_point(|[_, last, _]| *last < cp);
                 let [first, _, id] = *intervals.get(index).filter(|[first, _, _]| *first <= cp)?;
-                id.checked_add(cp - first).filter(|id| *id < entry.tables.glyphs.count)
+                id.checked_add(cp - first).filter(|id| *id < entry.tables.glyphs().count)
             }
             None => self.read(face, |tables, source| tables.find(source, cp)).flatten(),
         }
@@ -529,7 +529,7 @@ impl Cache {
         }
         self.stats.kerning_misses += 1;
         let mut bytes = [0; 2];
-        let size = usize::from(kerning.cell_size);
+        let size = usize::from(kerning.cell_size.get());
         let Some(()) = self.read(face, |_, source| source.read_at(at, &mut bytes[..size])) else { return 0 };
         let value = kerning.decode(&bytes);
         self.kerning[index] = KerningCell { face: face + 1, left, right, value };

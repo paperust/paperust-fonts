@@ -420,5 +420,5 @@ fn faces_of_a_family_share_the_cache() {
 /// family it registers: a face stays a small handle on its bytes or its file.
 #[test]
 fn a_face_is_small() {
-    assert!(std::mem::size_of::<EpdFont<'static>>() <= 96, "{}", std::mem::size_of::<EpdFont<'static>>());
+    assert!(std::mem::size_of::<EpdFont<'static>>() <= 72, "{}", std::mem::size_of::<EpdFont<'static>>());
 }

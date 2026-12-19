@@ -81,12 +81,24 @@ pub struct Placed {
     pub mark: bool,
 }
 
-/// The bytes of a font in memory or its file.
+/// The bytes of a font in memory or its file. Two variants, the second behind one pointer, so
+/// that it takes no more than a slice: the reader keeps dozens of faces.
 #[derive(Debug, Clone)]
 enum Data<'a> {
     Borrowed(&'a [u8]),
+    Owned(Arc<Owned>),
+}
+
+#[derive(Debug)]
+enum Owned {
     Shared(Arc<Vec<u8>>),
     File(FileFace),
+}
+
+/// Where a font's bytes are, for a lookup.
+enum Source<'s> {
+    Bytes(&'s [u8]),
+    File(&'s FileFace),
 }
 
 /// A font backed by `.epdfont` bytes or a file.
@@ -113,7 +125,7 @@ struct Memory<'b> {
 
 impl Memory<'_> {
     fn find(&self, cp: u32) -> Option<u32> {
-        let intervals = self.tables.intervals;
+        let intervals = self.tables.intervals();
         let (mut low, mut high) = (0, intervals.count);
         while low < high {
             let mid = low + (high - low) / 2;
@@ -124,17 +136,19 @@ impl Memory<'_> {
             } else if cp > last {
                 low = mid + 1;
             } else {
-                return u32_at(self.bytes, at + 8).checked_add(cp - first).filter(|id| *id < self.tables.glyphs.count);
+                return u32_at(self.bytes, at + 8)
+                    .checked_add(cp - first)
+                    .filter(|id| *id < self.tables.glyphs().count);
             }
         }
         None
     }
 
     fn glyph_by_id(&self, id: u32) -> Option<Glyph> {
-        if id >= self.tables.glyphs.count {
+        if id >= self.tables.glyphs().count {
             return None;
         }
-        let at = self.tables.glyphs.at(id) as usize;
+        let at = self.tables.glyphs().at(id) as usize;
         self.tables.decode_glyph(id, &self.bytes[at..at + self.tables.glyph_record_size()])
     }
 }
@@ -148,7 +162,7 @@ impl Lookup for Memory<'_> {
         let Some(kerning) = self.tables.kerning else { return 0 };
         let Some(at) = kerning.cell(left.kern_left, right.kern_right) else { return 0 };
         let at = at as usize;
-        kerning.decode(&self.bytes[at..at + usize::from(kerning.cell_size)])
+        kerning.decode(&self.bytes[at..at + usize::from(kerning.cell_size.get())])
     }
 
     fn bitmap(&mut self, glyph: &Glyph) -> Option<&[u8]> {
@@ -172,7 +186,7 @@ impl EpdFont<'static> {
     /// Parses a font read from a file; the font keeps the bytes, without copying them.
     pub fn from_shared(bytes: Arc<Vec<u8>>) -> Result<Self, FontError> {
         let tables = parse_checked(&bytes)?;
-        Ok(Self { data: Data::Shared(bytes), tables })
+        Ok(Self { data: Data::Owned(Arc::new(Owned::Shared(bytes))), tables })
     }
 
     /// Opens a font in a file, read in place: its glyphs are read as they are needed and kept
@@ -180,7 +194,7 @@ impl EpdFont<'static> {
     /// that are not in the cache missing and [`EpdFont::read_failed`] true.
     pub fn open(file: impl FontFile + 'static, cache: &GlyphCache) -> Result<Self, FontError> {
         let (face, tables) = cache.open(Box::new(file))?;
-        Ok(Self { data: Data::File(face), tables })
+        Ok(Self { data: Data::Owned(Arc::new(Owned::File(face))), tables })
     }
 }
 
@@ -191,17 +205,17 @@ fn parse_checked(bytes: &[u8]) -> Result<Tables, FontError> {
     let tables = Tables::parse(&mut source, bytes.len() as u64)?;
     let memory = Memory { bytes, tables: &tables };
     let mut previous_last = None;
-    for index in 0..tables.intervals.count {
-        let at = tables.intervals.at(index) as usize;
+    for index in 0..tables.intervals().count {
+        let at = tables.intervals().at(index) as usize;
         let (first, last, id) = (u32_at(bytes, at), u32_at(bytes, at + 4), u32_at(bytes, at + 8));
         let sorted = first <= last && previous_last.is_none_or(|previous| first > previous);
         let end = u64::from(id) + u64::from(last - first.min(last)) + 1;
-        if !sorted || end > u64::from(tables.glyphs.count) {
+        if !sorted || end > u64::from(tables.glyphs().count) {
             return Err(FontError::Corrupt);
         }
         previous_last = Some(last);
     }
-    for id in 0..tables.glyphs.count {
+    for id in 0..tables.glyphs().count {
         memory.glyph_by_id(id).ok_or(FontError::Corrupt)?;
     }
     Ok(tables)
@@ -214,12 +228,21 @@ impl<'a> EpdFont<'a> {
         Ok(Self { data: Data::Borrowed(bytes), tables })
     }
 
+    fn source(&self) -> Source<'_> {
+        match &self.data {
+            Data::Borrowed(bytes) => Source::Bytes(bytes),
+            Data::Owned(owned) => match &**owned {
+                Owned::Shared(bytes) => Source::Bytes(bytes.as_slice()),
+                Owned::File(face) => Source::File(face),
+            },
+        }
+    }
+
     /// Runs `f` with the font's lookup: the bytes in memory, or the cache, locked once.
     fn with_lookup<R>(&self, f: impl FnOnce(&mut dyn Lookup) -> R) -> R {
-        match &self.data {
-            Data::Borrowed(bytes) => f(&mut Memory { bytes, tables: &self.tables }),
-            Data::Shared(bytes) => f(&mut Memory { bytes: bytes.as_slice(), tables: &self.tables }),
-            Data::File(face) => face.with_lookup(f),
+        match self.source() {
+            Source::Bytes(bytes) => f(&mut Memory { bytes, tables: &self.tables }),
+            Source::File(face) => face.with_lookup(f),
         }
     }
 
@@ -247,7 +270,7 @@ impl<'a> EpdFont<'a> {
     }
 
     pub fn glyph_count(&self) -> usize {
-        self.tables.glyphs.count as usize
+        self.tables.glyphs().count as usize
     }
 
     /// Whether the font has kerning pairs.
@@ -263,10 +286,9 @@ impl<'a> EpdFont<'a> {
 
     /// The glyph with an identifier.
     pub fn glyph_by_id(&self, id: u32) -> Option<Glyph> {
-        match &self.data {
-            Data::Borrowed(bytes) => Memory { bytes, tables: &self.tables }.glyph_by_id(id),
-            Data::Shared(bytes) => Memory { bytes: bytes.as_slice(), tables: &self.tables }.glyph_by_id(id),
-            Data::File(face) => face.glyph_by_id(id),
+        match self.source() {
+            Source::Bytes(bytes) => Memory { bytes, tables: &self.tables }.glyph_by_id(id),
+            Source::File(face) => face.glyph_by_id(id),
         }
     }
 
@@ -288,10 +310,9 @@ impl<'a> EpdFont<'a> {
 
     /// A string of the font's names (version 2; [`crate::names`] has the identifiers).
     pub fn name(&self, id: u16) -> Option<String> {
-        match &self.data {
-            Data::Borrowed(bytes) => self.tables.name(&mut &bytes[..], id).ok().flatten(),
-            Data::Shared(bytes) => self.tables.name(&mut &bytes[..], id).ok().flatten(),
-            Data::File(face) => face.name(id),
+        match self.source() {
+            Source::Bytes(bytes) => self.tables.name(&mut &bytes[..], id).ok().flatten(),
+            Source::File(face) => face.name(id),
         }
     }
 
@@ -300,20 +321,19 @@ impl<'a> EpdFont<'a> {
         let read = |source: &mut dyn ReadAt| -> Option<Vec<(u32, u32)>> {
             let mut map = Vec::new();
             let mut record = [0; format::INTERVAL_SIZE as usize];
-            for index in 0..self.tables.intervals.count {
-                source.read_at(self.tables.intervals.at(index), &mut record).ok()?;
+            for index in 0..self.tables.intervals().count {
+                source.read_at(self.tables.intervals().at(index), &mut record).ok()?;
                 let (first, last, id) = (u32_at(&record, 0), u32_at(&record, 4), u32_at(&record, 8));
                 for cp in first..=last {
-                    let glyph = id.checked_add(cp - first).filter(|id| *id < self.tables.glyphs.count);
+                    let glyph = id.checked_add(cp - first).filter(|id| *id < self.tables.glyphs().count);
                     map.extend(glyph.map(|glyph| (cp, glyph)));
                 }
             }
             Some(map)
         };
-        match &self.data {
-            Data::Borrowed(bytes) => read(&mut &bytes[..]),
-            Data::Shared(bytes) => read(&mut &bytes[..]),
-            Data::File(face) => face.with_source(read),
+        match self.source() {
+            Source::Bytes(bytes) => read(&mut &bytes[..]),
+            Source::File(face) => face.with_source(read),
         }
         .unwrap_or_default()
     }
@@ -322,7 +342,7 @@ impl<'a> EpdFont<'a> {
     pub fn kerning_classes(&self) -> Option<crate::write::KerningClasses> {
         let kerning = self.tables.kerning?;
         let read = |source: &mut dyn ReadAt| -> Option<crate::write::KerningClasses> {
-            let size = usize::from(kerning.cell_size);
+            let size = usize::from(kerning.cell_size.get());
             let mut cells = Vec::new();
             let mut bytes = vec![0; usize::try_from(kerning.bytes()).ok()?];
             source.read_at(u64::from(kerning.offset), &mut bytes).ok()?;
@@ -335,18 +355,17 @@ impl<'a> EpdFont<'a> {
                 cells,
             })
         };
-        match &self.data {
-            Data::Borrowed(bytes) => read(&mut &bytes[..]),
-            Data::Shared(bytes) => read(&mut &bytes[..]),
-            Data::File(face) => face.with_source(read),
+        match self.source() {
+            Source::Bytes(bytes) => read(&mut &bytes[..]),
+            Source::File(face) => face.with_source(read),
         }
     }
 
     /// Whether a read of the font's file failed: the glyphs not in the cache are missing since.
     /// Always false for a font in memory.
     pub fn read_failed(&self) -> bool {
-        match &self.data {
-            Data::File(face) => face.failed(),
+        match self.source() {
+            Source::File(face) => face.failed(),
             _ => false,
         }
     }

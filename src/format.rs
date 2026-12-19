@@ -3,6 +3,8 @@
 //! decoding of their records. Both the bytes in memory and a file read in place go through
 //! [`ReadAt`].
 
+use std::num::{NonZeroU8, NonZeroU32};
+
 use crate::epdfont::{FontError, Glyph};
 
 pub(crate) const MAGIC: [u8; 4] = *b"EPDF";
@@ -11,8 +13,8 @@ pub(crate) const HEADER_SIZE: usize = 16;
 /// Version 1: a fixed header, metrics and three tables one after the other.
 pub(crate) const V1: u16 = 1;
 const V1_METRICS_SIZE: usize = 18;
-pub(crate) const V1_INTERVAL_SIZE: u32 = 12;
-pub(crate) const V1_GLYPH_SIZE: u32 = 14;
+pub(crate) const V1_INTERVAL_SIZE: u8 = 12;
+pub(crate) const V1_GLYPH_SIZE: u8 = 14;
 
 /// Version 2: a directory of tagged sections.
 pub(crate) const V2: u16 = 2;
@@ -71,8 +73,9 @@ pub(crate) fn u32_at(bytes: &[u8], offset: usize) -> u32 {
 pub(crate) struct Records {
     pub(crate) offset: u32,
     pub(crate) count: u32,
-    /// The size of one record in the file, at least the size this reader decodes.
-    pub(crate) size: u32,
+    /// The size of one record in the file, at least the size this reader decodes; at most 255
+    /// bytes (records of 12 and 16 bytes leave room to grow).
+    pub(crate) size: u8,
 }
 
 impl Records {
@@ -86,7 +89,7 @@ impl Records {
 pub(crate) struct Kerning {
     pub(crate) offset: u32,
     /// 1 or 2 bytes, signed.
-    pub(crate) cell_size: u8,
+    pub(crate) cell_size: NonZeroU8,
     pub(crate) left_classes: u16,
     pub(crate) right_classes: u16,
 }
@@ -100,15 +103,15 @@ impl Kerning {
             return None;
         }
         let index = u64::from(left - 1) * u64::from(self.right_classes) + u64::from(right - 1);
-        Some(u64::from(self.offset) + index * u64::from(self.cell_size))
+        Some(u64::from(self.offset) + index * u64::from(self.cell_size.get()))
     }
 
     pub(crate) fn decode(&self, cell: &[u8]) -> i16 {
-        if self.cell_size == 1 { i16::from(cell[0] as i8) } else { i16_at(cell, 0) }
+        if self.cell_size.get() == 1 { i16::from(cell[0] as i8) } else { i16_at(cell, 0) }
     }
 
     pub(crate) fn bytes(&self) -> u64 {
-        u64::from(self.left_classes) * u64::from(self.right_classes) * u64::from(self.cell_size)
+        u64::from(self.left_classes) * u64::from(self.right_classes) * u64::from(self.cell_size.get())
     }
 }
 
@@ -121,17 +124,20 @@ pub(crate) struct Tables {
     pub(crate) line_height: u16,
     pub(crate) ascender: i16,
     pub(crate) descender: i16,
-    pub(crate) intervals: Records,
-    pub(crate) glyphs: Records,
+    // The arrays of intervals and glyphs, flat so that the font stays small (see `intervals`).
+    intervals_at: (u32, u32),
+    glyphs_at: (u32, u32),
+    interval_size: u8,
+    glyph_size: u8,
     /// Offset and length of the bitmaps. Offsets are of 32 bits, as the file is at most 4 GiB,
     /// to keep a font small: the families of the reader hold dozens.
     pub(crate) bitmaps: (u32, u32),
     pub(crate) kerning: Option<Kerning>,
     /// Offset and length of the names.
-    pub(crate) names: Option<(u32, u32)>,
+    pub(crate) names: Option<(u32, NonZeroU32)>,
 }
 
-fn records(offset: u64, count: u64, size: u32, end_of: u64) -> Result<Records, FontError> {
+fn records(offset: u64, count: u64, size: u8, end_of: u64) -> Result<Records, FontError> {
     let bytes = count.checked_mul(u64::from(size)).ok_or(FontError::Corrupt)?;
     if offset.checked_add(bytes).is_none_or(|end| end > end_of) {
         return Err(FontError::Corrupt);
@@ -145,6 +151,16 @@ fn narrow(value: u64) -> Result<u32, FontError> {
 }
 
 impl Tables {
+    /// The intervals of code points.
+    pub(crate) fn intervals(&self) -> Records {
+        Records { offset: self.intervals_at.0, count: self.intervals_at.1, size: self.interval_size }
+    }
+
+    /// The glyph records.
+    pub(crate) fn glyphs(&self) -> Records {
+        Records { offset: self.glyphs_at.0, count: self.glyphs_at.1, size: self.glyph_size }
+    }
+
     /// Reads and checks the header, the directory and the section headers of a font of `len`
     /// bytes; the records themselves are checked when they are read.
     pub(crate) fn parse(source: &mut dyn ReadAt, len: u64) -> Result<Self, FontError> {
@@ -188,8 +204,10 @@ impl Tables {
             line_height: u16::from(metrics[0]),
             ascender: i16_at(&metrics, 2),
             descender: i16_at(&metrics, 4),
-            intervals,
-            glyphs,
+            intervals_at: (intervals.offset, intervals.count),
+            glyphs_at: (glyphs.offset, glyphs.count),
+            interval_size: intervals.size,
+            glyph_size: glyphs.size,
             bitmaps: (narrow(bitmaps_at)?, narrow(bitmap_len)?),
             kerning: None,
             names: None,
@@ -249,12 +267,18 @@ impl Tables {
             line_height: u16_at(&fields, 0),
             ascender: i16_at(&fields, 2),
             descender: i16_at(&fields, 4),
-            intervals,
-            glyphs,
+            intervals_at: (intervals.offset, intervals.count),
+            glyphs_at: (glyphs.offset, glyphs.count),
+            interval_size: intervals.size,
+            glyph_size: glyphs.size,
             bitmaps: (narrow(bitmaps.0)?, narrow(bitmaps.1)?),
             kerning,
+            // An empty section has no names.
             names: match names {
-                Some((offset, length)) => Some((narrow(offset)?, narrow(length)?)),
+                Some((offset, length)) => match NonZeroU32::new(narrow(length)?) {
+                    Some(length) => Some((narrow(offset)?, length)),
+                    None => None,
+                },
                 None => None,
             },
         })
@@ -317,18 +341,18 @@ impl Tables {
     /// The glyph of a code point by binary search over the intervals: its identifier, checked
     /// against the glyph count.
     pub(crate) fn find(&self, source: &mut dyn ReadAt, cp: u32) -> Result<Option<u32>, FontError> {
-        let (mut low, mut high) = (0, self.intervals.count);
+        let (mut low, mut high) = (0, self.intervals().count);
         let mut record = [0; INTERVAL_SIZE as usize];
         while low < high {
             let mid = low + (high - low) / 2;
-            source.read_at(self.intervals.at(mid), &mut record)?;
+            source.read_at(self.intervals().at(mid), &mut record)?;
             let (first, last, id) = (u32_at(&record, 0), u32_at(&record, 4), u32_at(&record, 8));
             if cp < first {
                 high = mid;
             } else if cp > last {
                 low = mid + 1;
             } else {
-                return Ok(id.checked_add(cp - first).filter(|id| *id < self.glyphs.count));
+                return Ok(id.checked_add(cp - first).filter(|id| *id < self.glyphs().count));
             }
         }
         Ok(None)
@@ -336,12 +360,12 @@ impl Tables {
 
     /// Reads glyph `id`; `None` past the glyph table or for a damaged record.
     pub(crate) fn glyph(&self, source: &mut dyn ReadAt, id: u32) -> Result<Option<Glyph>, FontError> {
-        if id >= self.glyphs.count {
+        if id >= self.glyphs().count {
             return Ok(None);
         }
         let mut record = [0; GLYPH_SIZE as usize];
         let record = &mut record[..self.glyph_record_size()];
-        source.read_at(self.glyphs.at(id), record)?;
+        source.read_at(self.glyphs().at(id), record)?;
         Ok(self.decode_glyph(id, record))
     }
 
@@ -353,7 +377,8 @@ impl Tables {
 
     /// Reads one string of the names.
     pub(crate) fn name(&self, source: &mut dyn ReadAt, id: u16) -> Result<Option<String>, FontError> {
-        let Some((offset, length)) = self.names.map(|(offset, length)| (u64::from(offset), u64::from(length))) else {
+        let Some((offset, length)) = self.names.map(|(offset, length)| (u64::from(offset), u64::from(length.get())))
+        else {
             return Ok(None);
         };
         if length < u64::from(NAMES_HEADER_SIZE) {
@@ -391,14 +416,12 @@ fn array(source: &mut dyn ReadAt, (offset, length): (u64, u64), size: u32) -> Re
     }
     let mut header = [0; ARRAY_HEADER_SIZE as usize];
     source.read_at(offset, &mut header)?;
-    let record_size = u32::from(u16_at(&header, 0));
-    if record_size < size {
+    let record_size = u16_at(&header, 0);
+    let Ok(record_size) = u8::try_from(record_size) else { return Err(FontError::Corrupt) };
+    if u32::from(record_size) < size {
         return Err(FontError::Corrupt);
     }
-    let mut records =
-        records(offset + u64::from(ARRAY_HEADER_SIZE), u64::from(u32_at(&header, 4)), record_size, offset + length)?;
-    records.size = record_size;
-    Ok(records)
+    records(offset + u64::from(ARRAY_HEADER_SIZE), u64::from(u32_at(&header, 4)), record_size, offset + length)
 }
 
 /// The kerning matrix; `None` for a cell size this reader does not know (a later format),
@@ -415,7 +438,7 @@ fn kerning_matrix(source: &mut dyn ReadAt, (offset, length): (u64, u64)) -> Resu
     }
     let kerning = Kerning {
         offset: narrow(offset + u64::from(KERNING_HEADER_SIZE))?,
-        cell_size: cell_size as u8,
+        cell_size: NonZeroU8::new(cell_size as u8).ok_or(FontError::Corrupt)?,
         left_classes: u16_at(&header, 4),
         right_classes: u16_at(&header, 6),
     };
