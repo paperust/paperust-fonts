@@ -38,4 +38,13 @@ impl<'a> FontFamily<'a> {
     pub fn glyph(&self, cp: u32, style: Style) -> Option<Glyph> {
         self.font(style).glyph(cp)
     }
+
+    /// Whether a read of the file of any face failed ([`EpdFont::read_failed`]): text drawn
+    /// or measured with the family since may lack glyphs.
+    pub fn read_failed(&self) -> bool {
+        [Some(&self.regular), self.bold.as_ref(), self.italic.as_ref(), self.bold_italic.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(EpdFont::read_failed)
+    }
 }
