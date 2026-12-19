@@ -3,9 +3,10 @@
 The `.epdfont` font format and font families.
 
 The font layer of [Paperust](https://github.com/paperust/paperust), an independent firmware for
-Xteink e-paper readers. It reads bitmap fonts in the `.epdfont` format in place, without copying:
-fonts built into a binary stay in flash as `&'static` data, and fonts loaded from the SD card
-share one buffer. [paperust-layout](https://github.com/paperust/paperust-layout) measures words with it,
+Xteink e-paper readers. It reads bitmap fonts in the `.epdfont` format in place: fonts built into
+a binary stay in flash as `&'static` data, and fonts in a file on the SD card are read glyph by
+glyph as they are needed, through a glyph cache of a fixed budget.
+[paperust-layout](https://github.com/paperust/paperust-layout) measures words with it,
 [paperust-gfx](https://github.com/paperust/paperust/tree/main/crates/paperust-gfx) draws glyphs from it,
 [paperust-ui](https://github.com/paperust/paperust/tree/main/crates/paperust-ui) and
 [paperust-app](https://github.com/paperust/paperust/tree/main/crates/paperust-app) choose fonts and styles and load the
@@ -15,55 +16,136 @@ holds the faces built into the firmware.
 
 ## Features
 
-- `EpdFont`: a reader for `.epdfont` version 1 (magic `EPDF`, 1 or 2 bits per pixel; the layout is
-  documented at the top of `src/epdfont.rs`). `EpdFont::parse` borrows the bytes;
-  `EpdFont::from_shared` keeps an `Arc<Vec<u8>>` read from a file.
-- Glyph lookup by binary search over sorted code point intervals (`glyph`), glyph bitmaps
-  (`bitmap`), and the metrics `advance_y`, `ascender`, `descender`, `is_two_bit` and
-  `glyph_count`.
+- `EpdFont`: a reader for `.epdfont` versions 1 and 2 (magic `EPDF`, 1 or 2 bits per pixel;
+  [the format](#the-epdfont-format) below). `EpdFont::parse` borrows the bytes;
+  `EpdFont::from_shared` keeps an `Arc<Vec<u8>>`; `EpdFont::open` reads a file in place
+  (any `Read + Seek + Send`, through the `FontFile` trait) with a `GlyphCache`.
+- Glyph lookup by binary search over sorted code point intervals (`glyph`), glyph identifiers
+  (`Glyph::id`, `glyph_by_id`, `char_map`), glyph bitmaps (`with_bitmap`, which runs a closure
+  with the bitmap, as a font in a file has no bytes to borrow), the metrics `advance_y`,
+  `ascender`, `descender`, `is_two_bit` and `glyph_count`, and the strings of version 2 (`name`,
+  with the identifiers of `names`).
+- Advances in whole pixels (`Glyph::advance_x`, as the rasterizer rounded them) and in sixteenths
+  of a pixel (`Glyph::advance`), and kerning by classes (`Glyph::kern_left`, `kern_right`,
+  `kerning(left, right)` in sixteenths of a pixel); a font of version 1 has whole advances only
+  and no kerning.
 - Text measurement: `text_bounds` and `text_width` measure the bounding box of a text, with
   combining marks centred over the previous glyph and missing glyphs measured as `?`.
   `render_width` measures as the renderer draws: Arabic text shaped and Thai text in clusters by
   the sum of advances (through [paperust-text](https://github.com/paperust/paperust-text)), any
-  other text by its bounding box.
+  other text by its bounding box. The `_spaced` variants and `place` take a `Spacing`:
+  `Spacing::WHOLE` is the spacing above, which every font has; with `fractional` the pen moves by
+  the advances in sixteenths and each glyph goes to the pixel nearest the pen, with `kerning`
+  the pen moves by the kerning of each pair of glyphs in a word. `place` gives each glyph with
+  its position (and bitmap), for the renderer to draw what was measured.
+- `GlyphCache`: the cache of the faces of a family read from files, of a budget of bytes its
+  owner gives (the firmware: 16 KiB on the C3, 32 KiB on the S3): the metrics of the glyphs in
+  use in least-recently-used slots, their bitmaps in a ring, kerning cells in a table, and the
+  intervals of each face (up to `MAX_INTERVAL_BYTES`, 4 KiB; a face with more is searched in its
+  file). `stats` counts hits, misses and reads. A read that fails (the card removed) marks the
+  face (`read_failed`, `FontFamily::read_failed`): the glyphs not in the cache are missing from
+  then on, and the file is not read again.
+- `FontBuilder`: the contents of a font, written as version 2 (`to_bytes`), or taken from a font
+  of any version (`from_font`).
 - `FontFamily`: a regular face with optional bold, italic and bold-italic faces. A missing face
   falls back: bold-italic to bold, then italic; any other face to regular.
+
+## The .epdfont format
+
+Little-endian. Both versions begin with the same 8 bytes: the magic `EPDF`, a `u16` version and
+a `u16` of flags (bit 0: 2 bits per pixel, else 1; the other bits are 0). A glyph's bitmap is
+`width * height` pixels of 1 or 2 bits, row by row with rows not byte-aligned, most significant
+bits first; in 2-bit bitmaps 3 is the background and 0 the darkest ink.
+
+### Version 1
+
+| Part | Size | Content |
+| --- | --- | --- |
+| Header | 16 | magic, u16 version 1, u16 flags, 8 reserved |
+| Metrics | 18 | u8 line height, u8 pad, i16 ascender, i16 descender, u32 interval count, u32 glyph count, u32 bitmap size |
+| Intervals | 12 each | u32 first code point, u32 last, u32 index of the first glyph; sorted, disjoint |
+| Glyphs | 14 each | u8 width, u8 height, u8 advance (px), u8 pad, i16 left, i16 top, u16 data length, u32 data offset |
+| Bitmaps | bitmap size | the glyph bitmaps |
+
+### Version 2
+
+A header, a directory of tagged sections, and the sections. Offsets are from the start of the
+file; the writer aligns sections to 4 bytes.
+
+| Part | Size | Content |
+| --- | --- | --- |
+| Header | 16 | magic, u16 version 2, u16 flags, u16 section count (1 to 64), 6 reserved |
+| Directory | 12 per section | 4-byte tag, u32 offset, u32 length |
+
+| Section | Content |
+| --- | --- |
+| `METR` (required) | u16 line height (px), i16 ascender, i16 descender, u16 units per pixel of the advances and the kerning (16), 4 reserved |
+| `CMAP` (required) | u16 record size (at least 12), u16 reserved, u32 count; records: u32 first code point, u32 last, u32 identifier of the first glyph; sorted, disjoint |
+| `GLYF` (required) | u16 record size (at least 16), u16 reserved, u32 count; records, the glyph identifier being the index: u8 width, u8 height, u8 advance in whole pixels, u8 flags (0), i16 left, i16 top (from the baseline up to the first row), u16 advance in sixteenths of a pixel, u8 left kerning class, u8 right kerning class, u32 offset of the bitmap in `BITS` |
+| `BITS` (required) | the glyph bitmaps, each `ceil(width * height * bits / 8)` bytes at its offset |
+| `KERN` (optional) | u16 cell size (1 or 2), u16 format (0), u16 left class count L, u16 right class count R; then L × R signed cells, row by row: the kerning in sixteenths of a pixel of a glyph of left class l before one of right class r is cell `(l - 1) * R + (r - 1)`; class 0 has no kerning |
+| `NAME` (optional) | u16 count, u16 reserved; entries: u16 string identifier, u16 length, u32 offset from the start of the section; UTF-8 strings. Identifiers: 1 family, 2 style, 3 source (the outline font and the pixel size), 4 copyright and license, 5 the program that wrote the file |
+
+The whole-pixel advance is the advance of version 1, kept so that text spaced as before measures
+the same; the advance in sixteenths is the outline's at the size the bitmaps were made at.
+
+Forward compatibility: a reader skips sections of tags it does not know and reads the known
+prefix of `METR` and of each record (the record size says how long a record is), so a later
+writer can add sections, fields at the end of `METR` and fields at the end of records without a
+new version. A `KERN` of another cell size or format is ignored (the font has no kerning). A
+change that older readers would misread changes the version in the header; readers refuse
+versions they do not know.
 
 ## Limits and security
 
 - `EpdFont::parse` and `EpdFont::from_shared` validate a font before any lookup: the header size,
-  magic and version; the table sizes with checked arithmetic against the file length; intervals
-  sorted and pointing inside the glyph table; every glyph bitmap inside the bitmap table. A
-  damaged file is a `FontError` (`TooShort`, `BadMagic`, `UnsupportedVersion`, `Corrupt`), not a
-  panic; after validation every lookup stays inside the tables.
+  magic and version; the directory and the section headers of version 2; the table sizes with
+  checked arithmetic against the file length; intervals sorted and pointing inside the glyph
+  table; every glyph bitmap inside the bitmap table. A damaged file is a `FontError`
+  (`TooShort`, `BadMagic`, `UnsupportedVersion`, `Corrupt`), not a panic; after validation every
+  lookup stays inside the tables.
+- `EpdFont::open` checks the header, the directory and the section sizes against the file's
+  length, and the intervals it keeps; a glyph is checked when it is read (a glyph whose bitmap
+  lies outside the bitmaps is missing), and a bitmap is given only for a glyph of the font as it
+  was read, so every slice has the bytes its width and height need. A failed read is
+  `FontError::Read` when the font opens, and a missing glyph after.
 - Text is `&[u8]` decoded leniently by `paperust_text::Codepoints`, so broken UTF-8 is measured as
   U+FFFD.
-- The crate sets no size limit on a font file; the caller does (paperust-app refuses fonts on the
-  card larger than 4 MiB).
+- The crate sets no size limit on a font file; a font in memory is as large as its file, a font
+  read in place takes its cache's budget and its intervals. Only a glyph bitmap larger than the
+  ring (at most 16 KiB for a 255 × 255 glyph) is read into a buffer of its own.
+- The cache's lock is taken once per text measured or drawn and per lookup; the closures of
+  `with_bitmap` and `place` run with it held and must not use the font.
 - Font files from the card are fuzzed by the `epdfont` target of
-  [paperust-gfx](https://github.com/paperust/paperust/tree/main/crates/paperust-gfx): parsing, lookups, measuring and
-  drawing through the renderer.
+  [paperust-gfx](https://github.com/paperust/paperust/tree/main/crates/paperust-gfx): parsing
+  in memory and in place through a 4 KiB cache, lookups, kerning, measuring and drawing through
+  the renderer with whole and fine spacing.
 - `unsafe_code = "forbid"` for the whole workspace (`[workspace.lints]` in `Cargo.toml`).
 
 ## Usage
 
 ```rust,ignore
-use std::sync::Arc;
+use std::fs::File;
 
-use paperust_fonts::{EpdFont, FontFamily, Style};
+use paperust_fonts::{EpdFont, FontFamily, GlyphCache, Spacing, Style};
 
 // A face built into the binary.
 static REGULAR: &[u8] = include_bytes!("regular.epdfont");
 let font = EpdFont::parse(REGULAR)?;
 let glyph = font.glyph(u32::from('A')).unwrap();
-let bitmap: &[u8] = font.bitmap(&glyph); // width * height pixels, most significant bits first
+let first = font.with_bitmap(&glyph, |bitmap| bitmap[0]); // width * height pixels, most significant bits first
 let width: i32 = font.render_width(b"Lorem ipsum");
+let kerned: i32 = font.render_width_spaced(b"AVATAR", Spacing::FINE);
 
-// A family from the SD card.
-let regular = EpdFont::from_shared(Arc::new(std::fs::read("regular.epdfont")?))?;
-let bold = EpdFont::from_shared(Arc::new(std::fs::read("bold.epdfont")?))?;
+// A family from the SD card, read in place through one cache of 16 KiB.
+let cache = GlyphCache::new(16 * 1024);
+let regular = EpdFont::open(File::open("regular.epdfont")?, &cache)?;
+let bold = EpdFont::open(File::open("bold.epdfont")?, &cache)?;
 let family = FontFamily { bold: Some(bold), ..FontFamily::new(regular) };
 let width = family.font(Style::Bold).text_width(b"Lorem ipsum");
+if family.read_failed() {
+    // The card went away: draw with a built-in font instead.
+}
 ```
 
 ## Building and testing
@@ -93,8 +175,12 @@ configuration and runs `nix develop -c just check`.
 
 ## Test data
 
-The tests build a small font in memory and parse, measure and reject damaged copies of it; there
-are no files of test data. The metrics of real faces are checked where the faces live: the
+The tests build small fonts in memory (a font of version 1 by hand, and generated fonts of
+version 2 with `FontBuilder`) and parse, convert, measure, place and reject damaged copies of
+them, read them from memory and in place through caches of several budgets with the same
+results, check that the cache keeps the glyphs of a page drawn again and again, and remove the
+"card" under a font read in place. There are no
+files of test data. The metrics of real faces are checked where the faces live: the
 built-in fonts in
 [paperust-builtin-fonts](https://github.com/paperust/paperust/tree/main/crates/paperust-builtin-fonts),
 the text metrics against frozen renderer snapshots in

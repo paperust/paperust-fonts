@@ -1,10 +1,17 @@
 //! Bitmap fonts.
 //!
-//! [`EpdFont`] reads the `.epdfont` format of the C++ firmware without copying, so fonts built
-//! into a binary stay in flash; [`FontFamily`] groups the faces of a family.
+//! [`EpdFont`] reads the `.epdfont` format (versions 1 and 2; README.md has the specification)
+//! in place: fonts built into a binary stay in flash, and fonts in a file are read as their
+//! glyphs are needed, through a [`GlyphCache`] of a fixed budget. [`FontFamily`] groups the
+//! faces of a family. [`FontBuilder`] writes version 2.
 
+mod cache;
 mod epdfont;
 mod family;
+mod format;
+mod write;
 
-pub use epdfont::{EpdFont, FontError, Glyph};
+pub use cache::{CacheStats, FontFile, GlyphCache, MAX_INTERVAL_BYTES, MIN_CACHE_BYTES};
+pub use epdfont::{EpdFont, FontError, Glyph, Placed, Spacing};
 pub use family::{FontFamily, Style};
+pub use write::{FontBuilder, GlyphData, KerningClasses, names};
