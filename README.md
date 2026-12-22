@@ -259,7 +259,7 @@ and the firmware (`firmware/paperust-fw`) and simulator (`bins/paperust-sim`) of
 
 - [Architecture: repositories](https://paperust-site.paperust.workers.dev/developers/architecture/#repositories)
 - [Features: reading](https://paperust-site.paperust.workers.dev/features/#reading)
-- [Settings: books and fonts](https://paperust-site.paperust.workers.dev/guides/settings/#books-and-fonts)
+- [Settings: reading](https://paperust-site.paperust.workers.dev/guides/settings/#reading)
 - [Verification: fuzzing](https://paperust-site.paperust.workers.dev/developers/verification/#fuzzing)
 - [Building: library repositories](https://paperust-site.paperust.workers.dev/developers/building/#library-repositories)
 
