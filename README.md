@@ -212,7 +212,7 @@ them must be present) and run `nix develop -c just siblings` once in the
 configuration as `.cargo/config.toml` in the parent directory, which patches the git
 dependencies to the sibling checkouts and sets the test-data directories that tests read from
 other repositories. See [Development setup](https://github.com/paperust/paperust#development-setup)
-and [Library repositories](https://paperust-site.paperust.workers.dev/developers/building/#library-repositories).
+and [Library repositories](https://paperust.com/developers/building/#library-repositories).
 
 The tests of this crate read no other repository's data, and no other repository reads data
 of this one.
@@ -257,11 +257,11 @@ and the firmware (`firmware/paperust-fw`) and simulator (`bins/paperust-sim`) of
 
 ## Documentation
 
-- [Architecture: repositories](https://paperust-site.paperust.workers.dev/developers/architecture/#repositories)
-- [Features: reading](https://paperust-site.paperust.workers.dev/features/#reading)
-- [Settings: reading](https://paperust-site.paperust.workers.dev/guides/settings/#reading)
-- [Verification: fuzzing](https://paperust-site.paperust.workers.dev/developers/verification/#fuzzing)
-- [Building: library repositories](https://paperust-site.paperust.workers.dev/developers/building/#library-repositories)
+- [Architecture: repositories](https://paperust.com/developers/architecture/#repositories)
+- [Features: reading](https://paperust.com/features/#reading)
+- [Settings: reading](https://paperust.com/guides/settings/#reading)
+- [Verification: fuzzing](https://paperust.com/developers/verification/#fuzzing)
+- [Building: library repositories](https://paperust.com/developers/building/#library-repositories)
 
 ## License
 
